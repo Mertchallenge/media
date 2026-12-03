@@ -154,7 +154,7 @@ APP_TITLE = "Kocaelispor Medya Departmanı — Foto Ayıklama Sistemi"
 # --- Otomatik güncelleme ------------------------------------------------------------------
 # Bu sürüm numarasını her yeni özellik/düzeltmede bir artır (örn. "1.0.1").
 # GitHub Releases'teki en son "v<sürüm>" etiketiyle karşılaştırılır.
-APP_VERSION = "1.9.0"
+APP_VERSION = "1.9.1"
 # Yeni sürümde ne değişti (güncelleme penceresinde gösterilir; tek satır, Python metni):
 UPDATE_NOTES = "Kullanıcı girişi: herkes kendi hesabıyla (kullanıcı adı + şifre) girer; yönetici hesapları ve departman yetkilerini yönetir. İlk açılışta ortak hesap klasörünü seç."
 # Bu kod, paketlenmiş uygulamanın (launcher.py) en az hangi "paket sürümü"nü gerektiriyor?
@@ -15350,7 +15350,15 @@ class AppController(QObject):
     def start(self):
         daily_backup()
         cfg = load_config()
-        if not self._run_login():
+        try:
+            logged_in = self._run_login()
+        except Exception:  # noqa: BLE001  — giriş sistemindeki beklenmeyen bir hata uygulamayı kilitlemesin
+            log_error("Giriş akışı hatası:\n" + traceback.format_exc())
+            QMessageBox.warning(None, "Giriş", "Giriş sistemi başlatılamadı; bu açılışta giriş istenmeden devam ediliyor.\n"
+                                "Hata kaydedildi (hata.log).")
+            SESSION["user"] = None
+            logged_in = True
+        if not logged_in:
             QApplication.instance().quit()
             return
         cfg = load_config()
