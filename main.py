@@ -154,9 +154,9 @@ APP_TITLE = "Kocaelispor Medya Departmanı — Foto Ayıklama Sistemi"
 # --- Otomatik güncelleme ------------------------------------------------------------------
 # Bu sürüm numarasını her yeni özellik/düzeltmede bir artır (örn. "1.0.1").
 # GitHub Releases'teki en son "v<sürüm>" etiketiyle karşılaştırılır.
-APP_VERSION = "1.7.11"
+APP_VERSION = "1.7.12"
 # Yeni sürümde ne değişti (güncelleme penceresinde gösterilir; tek satır, Python metni):
-UPDATE_NOTES = "Kenardaki odak dışı yüz kontrolü (v1.7.10) geri alındı; ayıklama önceki davranışına döndü."
+UPDATE_NOTES = "Program güncellendi: 14. hafta (3–8 Aralık) yenilendi; 15- Gençlerbirliği, 16- Trabzonspor ve 26–30 Aralık programları eklendi. 13 Aralık / 21 Aralık maç fikstürleri programa göre düzeltildi."
 # Bu kod, paketlenmiş uygulamanın (launcher.py) en az hangi "paket sürümü"nü gerektiriyor?
 # Yeni bir kütüphane/paketleme değişikliği gerekirse artır; eski paket güncellemeyi uygulamaz,
 # "yeniden kur" der (bash build_mac.sh).

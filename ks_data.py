@@ -91,8 +91,15 @@ DEFAULT_FIXTURES = [
     {"home": "Kocaelispor", "away": "Fenerbahçe", "date": "2026-11-21", "time": "19:00", "stadium": _KOCAELISPOR_STADIUM},
     {"home": "Çorum FK", "away": "Kocaelispor", "date": "2026-11-29", "time": "13:30", "stadium": "Çorum Stadyumu"},
     {"home": "Erzurumspor", "away": "Kocaelispor", "date": "2026-12-06", "time": "13:30", "stadium": "Kazım Karabekir Stadyumu"},
-    {"home": "Kocaelispor", "away": "Trabzonspor", "date": "2026-12-13", "time": "13:30", "stadium": _KOCAELISPOR_STADIUM},
-    {"home": "Gençlerbirliği", "away": "Kocaelispor", "date": "2026-12-21", "time": "20:00", "stadium": "Eryaman Stadyumu"},
+    {"home": "Kocaelispor", "away": "Gençlerbirliği", "date": "2026-12-13", "time": "13:30", "stadium": _KOCAELISPOR_STADIUM},
+    {"home": "Trabzonspor", "away": "Kocaelispor", "date": "2026-12-21", "time": "20:00", "stadium": "Papara Park"},
+]
+
+# Program değişikliğiyle eşleşmeleri kayan eski varsayılan fikstürler: (ev, deplasman, tarih) → yeni kayıt.
+# Yalnızca kullanıcının verisinde TAM bu eski kayıt duruyorsa değiştirilir; elle düzenlenmiş olana dokunulmaz.
+_FIXTURE_FIXES = [
+    (("Kocaelispor", "Trabzonspor", "2026-12-13"), "Kocaelispor", "Gençlerbirliği", "2026-12-13", "13:30", _KOCAELISPOR_STADIUM),
+    (("Gençlerbirliği", "Kocaelispor", "2026-12-21"), "Trabzonspor", "Kocaelispor", "2026-12-21", "20:00", "Papara Park"),
 ]
 
 # Haftalık antrenman programı (kulübün gönderdiği görselden). kind: meal | gym | training | match | meeting | camp | off
@@ -145,28 +152,81 @@ def _prog_week13() -> dict:   # 13- Çorum FK (25-30 Kasım 2026)
     })
 
 
-def _prog_week14() -> dict:   # 14- Erzurumspor FK (1-8 Aralık 2026)
-    return _prog_build("2026-12-01", "14- Erzurumspor FK", "2026-12-01", "2026-12-08", {
+def _prog_week14() -> dict:   # 14- Erzurumspor FK, ilk bölüm (1-2 Aralık 2026); 3-8 Aralık _prog_week14b'de
+    return _prog_build("2026-12-01", "14- Erzurumspor FK", "2026-12-01", "2026-12-02", {
         "2026-12-01": [("15:00", "Ara öğün", "meal"), ("15:00", "Kamp başlar", "camp"), ("17:00", "Antrenman", "training"),
                        ("19:00", "Akşam yemeği", "meal"), ("22:00", "Ara öğün", "meal")],
         "2026-12-02": [("10:30", "Kahvaltı (zorunlu)", "meal"), ("14:30", "Maç yemeği", "meal"),
                        ("15:45", "Toplantı ve hareket", "meeting"), ("18:00", "Kocaelispor - Serikspor", "match")],
+    })
+
+
+def _prog_week14b() -> dict:   # 14- Erzurumspor FK, güncel program (3-8 Aralık 2026)
+    return _prog_build("2026-12-03", "14- Erzurumspor FK", "2026-12-03", "2026-12-08", {
         "2026-12-03": [("11:00", "Kahvaltı (zorunlu)", "meal"), ("12:45", "Fitness / Gym", "gym"),
                        ("13:00", "Antrenman", "training"), ("14:00", "Öğle yemeği (zorunlu)", "meal")],
-        "2026-12-04": [("14:00", "Ara öğün", "meal"), ("15:45", "Fitness / Gym", "gym"),
-                       ("16:00", "Antrenman", "training"), ("18:00", "Akşam yemeği", "meal")],
-        "2026-12-05": [("14:00", "Toplanma (zorunlu)", "camp"), ("14:30", "Antrenman", "training"),
-                       ("16:00", "Öğle yemeği (zorunlu)", "meal"), ("16:30", "Brunga tesisten havalimanına hareket", "camp"),
+        "2026-12-04": [("12:30", "Ara öğün", "meal"), ("14:15", "Fitness / Gym", "gym"),
+                       ("14:30", "Antrenman", "training"), ("16:30", "Akşam yemeği", "meal")],
+        "2026-12-05": [("16:30", "Brunga tesisten havalimanına hareket", "camp"), ("17:00", "Havalimanına toplanma", "camp"),
                        ("18:20", "Hareket Erzurum", "camp"), ("20:30", "Akşam yemeği", "meal"), ("22:00", "Ara öğün", "meal")],
         "2026-12-06": [("10:15", "Maç yemeği", "meal"), ("11:30", "Toplantı ve hareket", "meeting"),
                        ("13:30", "Erzurumspor FK - Kocaelispor", "match"), ("20:55", "Hareket İstanbul", "camp")],
         "2026-12-07": [("", "İzin", "off")],
-        "2026-12-08": [("13:00", "Kocaelispor Müze açılışı", "camp"), ("16:00", "Antrenman", "training"),
-                       ("18:00", "Akşam yemeği", "meal")],
+        "2026-12-08": [("13:00", "Toplanma", "camp"), ("13:45", "Fitness / Gym", "gym"),
+                       ("14:00", "Antrenman", "training"), ("16:00", "Akşam yemeği", "meal")],
     })
 
 
-DEFAULT_PROGRAMS = [_prog_week(), _prog_week13(), _prog_week14()]
+def _prog_week15() -> dict:   # 15- Gençlerbirliği (9-16 Aralık 2026)
+    sabah = [("11:00", "Kahvaltı (zorunlu)", "meal"), ("12:45", "Fitness / Gym", "gym"),
+             ("13:00", "Antrenman", "training"), ("15:00", "Öğle yemeği (zorunlu)", "meal")]
+    return _prog_build("2026-12-09", "15- Gençlerbirliği", "2026-12-09", "2026-12-16", {
+        "2026-12-09": sabah,
+        "2026-12-10": sabah,
+        "2026-12-11": [("12:30", "Ara öğün", "meal"), ("14:15", "Fitness / Gym", "gym"),
+                       ("14:30", "Antrenman", "training"), ("16:00", "Akşam yemeği", "meal")],
+        "2026-12-12": [("15:00", "Ara öğün", "meal"), ("15:00", "Kamp başlar", "camp"), ("17:00", "Antrenman", "training"),
+                       ("19:00", "Akşam yemeği", "meal"), ("22:00", "Ara öğün", "meal")],
+        "2026-12-13": [("10:00", "Maç yemeği", "meal"), ("11:30", "Toplantı ve hareket", "meeting"),
+                       ("13:30", "Kocaelispor - Gençlerbirliği", "match")],
+        "2026-12-14": [("10:00", "Kahvaltı (zorunlu)", "meal"), ("11:45", "Fitness / Gym", "gym"),
+                       ("12:00", "Antrenman", "training"), ("14:00", "Öğle yemeği (zorunlu)", "meal")],
+        "2026-12-15": [("", "İzin", "off")],
+        "2026-12-16": [("14:00", "Ara öğün", "meal"), ("15:45", "Fitness / Gym", "gym"),
+                       ("16:00", "Antrenman", "training"), ("18:00", "Akşam yemeği", "meal")],
+    })
+
+
+def _prog_week16() -> dict:   # 16- Trabzonspor (17-25 Aralık 2026)
+    return _prog_build("2026-12-17", "16- Trabzonspor", "2026-12-17", "2026-12-25", {
+        "2026-12-17": [("10:00", "Kahvaltı (zorunlu)", "meal"), ("11:15", "Fitness / Gym", "gym"),
+                       ("12:00", "Antrenman", "training"), ("14:00", "Öğle yemeği (zorunlu)", "meal")],
+        "2026-12-18": [("12:30", "Ara öğün", "meal"), ("14:15", "Fitness / Gym", "gym"),
+                       ("14:30", "Antrenman", "training"), ("16:30", "Akşam yemeği", "meal")],
+        "2026-12-19": [("10:00", "Kahvaltı (zorunlu)", "meal"), ("11:45", "Fitness / Gym", "gym"),
+                       ("12:00", "Antrenman", "training"), ("14:00", "Öğle yemeği (zorunlu)", "meal")],
+        "2026-12-20": [("13:00", "Toplanma - Kamp başlar", "camp"), ("13:45", "Fitness / Gym", "gym"),
+                       ("14:00", "Antrenman", "training"), ("15:45", "Brunga tesisten havalimanına hareket", "camp"),
+                       ("17:25", "Hareket Trabzon", "camp"), ("19:30", "Akşam yemeği", "meal"), ("22:00", "Ara öğün", "meal")],
+        "2026-12-21": [("11:00", "Kahvaltı (zorunlu)", "meal"), ("16:30", "Maç yemeği", "meal"),
+                       ("18:00", "Toplantı ve hareket", "meeting"), ("20:00", "Trabzonspor - Kocaelispor", "match"),
+                       ("23:45", "Hareket İstanbul", "camp")],
+        "2026-12-22": [("", "Antrenman", "training")],      # görselde saat yazmıyor
+        "2026-12-23": [("", "Antrenman", "training")],
+        "2026-12-24": [("12:00", "Kocaelispor - Kupa", "match")],
+        "2026-12-25": [("", "İzin", "off")],
+    })
+
+
+def _prog_break() -> dict:   # Ara verilen program (26-30 Aralık 2026) — başlık yok
+    return _prog_build("2026-12-26", "", "2026-12-26", "2026-12-30", {
+        "2026-12-26": [("", "İzin", "off")], "2026-12-27": [("", "İzin", "off")],
+        "2026-12-28": [("", "İzin", "off")], "2026-12-29": [("", "İzin", "off")],
+        "2026-12-30": [("19:00", "Antrenman", "training")],
+    })
+
+
+DEFAULT_PROGRAMS = [_prog_week(), _prog_week13(), _prog_week14(), _prog_week14b(), _prog_week15(), _prog_week16(), _prog_break()]
 
 
 DEFAULT_PLAYERS = [
@@ -265,7 +325,19 @@ def load_raw() -> dict:
             have = {p.get("id") for p in progs if isinstance(p, dict)}
             new_progs = [json.loads(json.dumps(p)) for p in DEFAULT_PROGRAMS if p["id"] not in have]
             progs.extend(new_progs)
-            if missing_press or new_progs:
+            migrated = False
+            # Program değişti: eski 14. hafta kaydının 3 Aralık ve sonrası, yeni "2026-12-03" programına taşındı
+            for p in progs:
+                if isinstance(p, dict) and p.get("id") == "2026-12-01" and p.get("end", "") > "2026-12-02":
+                    p["end"] = "2026-12-02"
+                    p["items"] = [it for it in p.get("items", []) if not (isinstance(it, dict) and str(it.get("date", "")) > "2026-12-02")]
+                    migrated = True
+            for key, home, away, d, tm, stadium in _FIXTURE_FIXES:
+                for f in data.get("fixtures", []):
+                    if isinstance(f, dict) and (f.get("home"), f.get("away"), f.get("date")) == key:
+                        f.update({"home": home, "away": away, "date": d, "time": tm, "stadium": stadium})
+                        migrated = True
+            if missing_press or new_progs or migrated:
                 save_raw(data)
             return data
         except (OSError, json.JSONDecodeError):
