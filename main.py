@@ -154,9 +154,9 @@ APP_TITLE = "Kocaelispor Medya Departmanı — Foto Ayıklama Sistemi"
 # --- Otomatik güncelleme ------------------------------------------------------------------
 # Bu sürüm numarasını her yeni özellik/düzeltmede bir artır (örn. "1.0.1").
 # GitHub Releases'teki en son "v<sürüm>" etiketiyle karşılaştırılır.
-APP_VERSION = "1.8.0"
+APP_VERSION = "1.8.1"
 # Yeni sürümde ne değişti (güncelleme penceresinde gösterilir; tek satır, Python metni):
-UPDATE_NOTES = "Sosyal sayfası: oyuncu seçimi (en uzun süredir paylaşılmayanlar öne), hazırlamadan önce önizleme, hazırlananları tek onayla paylaşım günlüğüne işleme."
+UPDATE_NOTES = "Departman seçim ekranına \"Güncellemeyi denetle\" düğmesi eklendi; giriş ekranına her dönüşte (30 dk aralıkla) otomatik denetim yapılır."
 # Bu kod, paketlenmiş uygulamanın (launcher.py) en az hangi "paket sürümü"nü gerektiriyor?
 # Yeni bir kütüphane/paketleme değişikliği gerekirse artır; eski paket güncellemeyi uygulamaz,
 # "yeniden kur" der (bash build_mac.sh).
@@ -14461,7 +14461,16 @@ class LauncherWindow(UiKit, QMainWindow):
         heading.setSpacing(12)
         self.greet_label = QLabel(self._greeting())
         self.greet_label.setStyleSheet(f"color: {K_GREEN_HI}; font-size: 15px; font-weight: 600;")
-        heading.addWidget(self.greet_label)
+        greet_row = QHBoxLayout()
+        greet_row.addWidget(self.greet_label)
+        greet_row.addStretch(1)
+        self.update_btn = QPushButton(f"↻  Güncellemeyi denetle  ·  v{APP_VERSION}")
+        self.update_btn.setObjectName("outlineSmall")
+        self.update_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.update_btn.setToolTip("GitHub'daki en son sürümü kontrol eder; varsa güncellemeyi sunar")
+        self.update_btn.clicked.connect(self._check_updates_clicked)
+        greet_row.addWidget(self.update_btn)
+        heading.addLayout(greet_row)
         h1 = QLabel("Hangi departmanla devam ediyorsun?")
         h1.setStyleSheet(f"font-family: {FONT_DISPLAY}; font-size: 40px; font-weight: 700;")
         h2 = QLabel("Her departmanın kendi ekranı ve yetkisi var. Sağlık ve idari veriler yalnızca o departmanın "
@@ -14504,6 +14513,16 @@ class LauncherWindow(UiKit, QMainWindow):
         footer.addWidget(self._text("Departman verileri bu bilgisayarda saklanır, diğer departmanlar göremez.",
                                     "dateSub", False))
         outer.addLayout(footer)
+
+    def _check_updates_clicked(self):
+        self.update_btn.setEnabled(False)
+        self.update_btn.setText("Denetleniyor…")
+        start_update_check(self, manual=True)
+        QTimer.singleShot(2500, self._reset_update_btn)
+
+    def _reset_update_btn(self):
+        self.update_btn.setEnabled(True)
+        self.update_btn.setText(f"↻  Güncellemeyi denetle  ·  v{APP_VERSION}")
 
     def _scroll_wrap(self, layout) -> QWidget:
         inner = QWidget()
@@ -14633,6 +14652,15 @@ class AppController(QObject):
         self.window = None
         self.shared = SharedStore()
         self.pins = PlayerPins()
+        self._last_update_check = 0.0
+
+    def _auto_update_check(self, min_gap: float = 1800.0):
+        """Açılışta ve giriş ekranına her dönüşte (en fazla yarım saatte bir) arka planda yeni sürüme bakar."""
+        now = time.time()
+        if now - self._last_update_check < min_gap:
+            return
+        self._last_update_check = now
+        start_update_check(self.launcher)
 
     def start(self):
         daily_backup()
@@ -14641,7 +14669,7 @@ class AppController(QObject):
         self.launcher.set_remember(bool(cfg.get("remember_dept")))
         if key in VISIBLE_DEPARTMENTS:
             self.launcher.set_last(key)
-        QTimer.singleShot(1500, lambda: start_update_check(self.launcher))
+        QTimer.singleShot(1500, self._auto_update_check)
         if cfg.get("remember_dept") and key in VISIBLE_DEPARTMENTS and self.open_department(key):
             return
         self.show_launcher()
@@ -14651,6 +14679,7 @@ class AppController(QObject):
         self.launcher.raise_()
         self.launcher.activateWindow()
         self._close_window()
+        QTimer.singleShot(800, self._auto_update_check)   # departmandan geri dönüşte (30 dk aralıkla)
 
     def _close_window(self):
         window, self.window = self.window, None
