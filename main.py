@@ -154,9 +154,9 @@ APP_TITLE = "Kocaelispor Medya Departmanı — Foto Ayıklama Sistemi"
 # --- Otomatik güncelleme ------------------------------------------------------------------
 # Bu sürüm numarasını her yeni özellik/düzeltmede bir artır (örn. "1.0.1").
 # GitHub Releases'teki en son "v<sürüm>" etiketiyle karşılaştırılır.
-APP_VERSION = "1.9.3"
+APP_VERSION = "1.9.4"
 # Yeni sürümde ne değişti (güncelleme penceresinde gösterilir; tek satır, Python metni):
-UPDATE_NOTES = "Departman seçim ekranına \"Widget ekle\" düğmesi eklendi (masaüstü widget'larını tek tıkla kurar)."
+UPDATE_NOTES = "Sağlık: oyuncu dosyası sadeleştirildi — üstte tek özet kartı, altında sekmeler (Rehabilitasyon · Testler · Notlar · Geçmiş)."
 # Bu kod, paketlenmiş uygulamanın (launcher.py) en az hangi "paket sürümü"nü gerektiriyor?
 # Yeni bir kütüphane/paketleme değişikliği gerekirse artır; eski paket güncellemeyi uygulamaz,
 # "yeniden kur" der (bash build_mac.sh).
@@ -12006,6 +12006,8 @@ class HealthWindow(DeptWindow):
 
     # ------------------------------------------------------------------ 7) Oyuncu dosyası
     def _refresh_file(self):
+        """Oyuncu sağlık dosyası: üstte tek özet kartı, altında sekmeler (Rehabilitasyon · Testler · Notlar · Geçmiş).
+        Aynı anda tek bölüm gösterilir; sade ve sakin bir görünüm için."""
         clear_layout(self.file_box)
         pid = self.file_pid
         p = ROSTER_BY_ID.get(pid)
@@ -12015,161 +12017,167 @@ class HealthWindow(DeptWindow):
         self.page_title.setText(p["name"])
         self.page_sub.setText("Sağlık dosyası · yalnızca yetkili personel")
         r = self.rec(pid)
+        if getattr(self, "_file_tab_pid", None) != pid:     # başka oyuncuya geçince ilk sekmeden başla
+            self._file_tab_pid, self._file_tab = pid, 0
+        tab = getattr(self, "_file_tab", 0)
+
+        wrap = QWidget()
+        wrap.setMaximumWidth(1040)
+        col = QVBoxLayout(wrap)
+        col.setContentsMargins(0, 0, 0, 0)
+        col.setSpacing(18)
 
         top = QHBoxLayout()
         back = self._button("Oyuncular", "outlineSmall", 34, "back")
         back.clicked.connect(lambda: self.go_to(1))
         top.addWidget(back)
         top.addStretch(1)
-        self.file_box.addLayout(top)
+        col.addLayout(top)
 
-        cols = QHBoxLayout()
-        cols.setSpacing(20)
-
-        # --- sol: profil + notlar
-        left_w = QWidget()
-        left_w.setFixedWidth(340)
-        left = QVBoxLayout(left_w)
-        left.setContentsMargins(0, 0, 0, 0)
-        left.setSpacing(16)
-        prof, pl = self._card(margins=(22, 22, 22, 22), spacing=16)
+        # --- özet kartı: kimlik, durum, dört temel bilgi, rehab ilerlemesi
+        hero, hl = self._card(margins=(28, 24, 28, 24), spacing=20)
         head = QHBoxLayout()
-        head.setSpacing(16)
-        av = make_avatar_label(p["name"], 64, "avatarBig")
-        head.addWidget(av)
+        head.setSpacing(18)
+        head.addWidget(make_avatar_label(p["name"], 72, "avatarBig"))
         nm = QVBoxLayout()
-        nm.setSpacing(3)
+        nm.setSpacing(4)
         name_lab = QLabel(p["name"])
         name_lab.setObjectName("bigName")
         name_lab.setWordWrap(True)
         nm.addWidget(name_lab)
         nm.addWidget(self._text(p["pos"] + (f" · {p['no']}" if p["no"] else ""), "dateSub"))
-        head.addLayout(nm, 1)
-        pl.addLayout(head)
-        chip_row = QHBoxLayout()
-        chip_row.addWidget(status_chip(r["status"]))
-        chip_row.addStretch(1)
-        pl.addLayout(chip_row)
+        chips = QHBoxLayout()
+        chips.setSpacing(10)
+        chips.addWidget(status_chip(r["status"]))
         if r.get("dx"):
-            pl.addWidget(self._text(r["dx"], "cellText"))
+            chips.addWidget(self._text(r["dx"], "cellText"))
+        chips.addStretch(1)
+        nm.addLayout(chips)
+        head.addLayout(nm, 1)
+        edit_btn = self._button("Durumu düzenle", "aiBtn", 40, "edit", "#04140D")
+        edit_btn.clicked.connect(lambda: self.edit_player_status(pid))
+        head.addWidget(edit_btn, 0, Qt.AlignmentFlag.AlignTop)
+        hl.addLayout(head)
 
         ret = parse_iso(r.get("return", ""))
         left_days = (ret - date.today()).days if ret else None
-        facts = QGridLayout()
-        facts.setHorizontalSpacing(12)
-        facts.setVerticalSpacing(14)
-        for i, (cap, val) in enumerate((
+        facts = QHBoxLayout()
+        facts.setSpacing(28)
+        for cap, val in (
                 ("Başlangıç", long_date(r.get("since", ""))),
                 ("Tahmini dönüş", long_date(r.get("return", ""))),
                 ("Kalan süre", "—" if left_days is None else (f"{left_days} gün" if left_days > 0 else "Süre doldu")),
-                ("Yük", "Ölçülmüyor" if r.get("load") is None else str(r["load"])))):
+                ("Yük", "Ölçülmüyor" if r.get("load") is None else str(r["load"]))):
             cell = QVBoxLayout()
             cell.setSpacing(4)
             cell.addWidget(self._section_label(cap))
             v = QLabel(val)
             v.setObjectName("infoValue")
             cell.addWidget(v)
-            facts.addLayout(cell, i // 2, i % 2)
-        pl.addLayout(facts)
-        edit_btn = self._button("Durumu düzenle", "aiBtn", 38, "edit", "#04140D")
-        edit_btn.clicked.connect(lambda: self.edit_player_status(pid))
-        pl.addWidget(edit_btn)
-        left.addWidget(prof)
+            facts.addLayout(cell, 1)
+        hl.addLayout(facts)
 
-        notes, nl = self._card(spacing=10)
-        nl.addWidget(self._section_label("Notlar"))
-        add_row = QHBoxLayout()
-        add_row.setSpacing(8)
-        self.note_edit = QLineEdit()
-        self.note_edit.setPlaceholderText("Not ekle…")
-        add_btn = self._button("Ekle", "outlineSmall", 38)
-        add_btn.clicked.connect(lambda: self._add_note_from_field(pid))
-        self.note_edit.returnPressed.connect(lambda: self._add_note_from_field(pid))
-        add_row.addWidget(self.note_edit, 1)
-        add_row.addWidget(add_btn)
-        nl.addLayout(add_row)
-        notes_list = list(reversed(self.d["notes"].get(pid, [])))[:8]
-        if not notes_list:
-            nl.addWidget(self._text("Henüz not yok."))
-        for n in notes_list:
-            row = QFrame()
-            row.setObjectName("rowLine")
-            rl = QVBoxLayout(row)
-            rl.setContentsMargins(0, 10, 0, 8)
-            rl.setSpacing(3)
-            rl.addWidget(self._text(f"{format_dt(n.get('ts', ''))} · {n.get('by', '')}", "dateSub"))
-            rl.addWidget(self._text(n.get("text", ""), "cellText"))
-            nl.addWidget(row)
-        nl.addStretch(1)
-        left.addWidget(notes, 1)
-        left.addWidget(self._history_card(pid))
-        cols.addWidget(left_w)
-
-        # --- orta: rehab planı
-        plan_card, pcl = self._card(margins=(24, 22, 24, 12), spacing=6)
-        ph = QHBoxLayout()
-        ph.addWidget(self._section_label("Rehabilitasyon planı"))
-        ph.addStretch(1)
         plan = self.d["rehab"].get(pid)
+        if plan:
+            done, total = rehab_progress(plan)
+            pct = int(round(done / total * 100)) if total else 0
+            line = QHBoxLayout()
+            line.setSpacing(12)
+            line.addWidget(self._text(f"Rehabilitasyon ilerlemesi · %{pct}", "dateSub"))
+            bar = QProgressBar()
+            bar.setRange(0, 100)
+            bar.setValue(pct)
+            bar.setTextVisible(False)
+            bar.setFixedHeight(6)
+            bar.setStyleSheet(f"QProgressBar {{ background: {K_LINE}; border: none; border-radius: 3px; }}"
+                              f"QProgressBar::chunk {{ background: {self.acc['acc']}; border-radius: 3px; }}")
+            line.addWidget(bar, 1)
+            hl.addLayout(line)
+        col.addWidget(hero)
+
+        # --- sekmeler
+        n_tests = sum(1 for t in self.d["tests"] if t.get("pid") == pid)
+        n_notes = len(self.d["notes"].get(pid, []))
+        n_hist = len(self.d["history"].get(pid, []))
+        names = ("Rehabilitasyon", f"Testler ({n_tests})" if n_tests else "Testler",
+                 f"Notlar ({n_notes})" if n_notes else "Notlar", f"Geçmiş ({n_hist})" if n_hist else "Geçmiş")
+        bar_row = QHBoxLayout()
+        bar_row.setSpacing(6)
+        group = QButtonGroup(wrap)
+        group.setExclusive(True)
+        for i, label in enumerate(names):
+            b = QPushButton(label)
+            b.setObjectName("segBtn")
+            b.setCheckable(True)
+            b.setChecked(i == tab)
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+            b.clicked.connect(lambda checked=False, i=i: self._set_file_tab(i))
+            group.addButton(b, i)
+            bar_row.addWidget(b)
+        bar_row.addStretch(1)
+        col.addLayout(bar_row)
+
+        if tab == 1:
+            col.addWidget(self._file_tests_card(pid))
+        elif tab == 2:
+            col.addWidget(self._file_notes_card(pid))
+        elif tab == 3:
+            col.addWidget(self._history_card(pid))
+        else:
+            col.addWidget(self._file_rehab_card(pid, plan))
+            if r["status"] != "Hazır":
+                col.addWidget(self._rtp_card(pid))
+        col.addStretch(1)
+
+        row = QHBoxLayout()
+        row.addStretch(1)
+        row.addWidget(wrap, 100)
+        row.addStretch(1)
+        self.file_box.addLayout(row, 1)
+
+    def _set_file_tab(self, i: int):
+        self._file_tab = i
+        self._refresh_file()
+
+    def _file_rehab_card(self, pid: str, plan) -> QFrame:
+        card, lay = self._card(margins=(26, 22, 26, 14), spacing=8)
+        head = QHBoxLayout()
+        head.addWidget(self._section_label("Rehabilitasyon planı"))
+        head.addStretch(1)
         if plan:
             reset = self._button("Planı sıfırla", "dangerBtn", 30)
             reset.clicked.connect(lambda: self._reset_plan(pid))
-            ph.addWidget(reset)
-        else:
-            start = self._button("Plan başlat", "aiBtn", 32, "plus", "#04140D")
-            start.clicked.connect(lambda: self._create_plan(pid))
-            ph.addWidget(start)
-        pcl.addLayout(ph)
+            head.addWidget(reset)
+        lay.addLayout(head)
         if not plan:
-            pcl.addWidget(self._text("Bu oyuncu için rehabilitasyon planı yok. “Plan başlat” ile standart 4 fazlı "
-                                     "bir program oluşturabilirsin."))
-            pcl.addStretch(1)
+            lay.addSpacing(6)
+            lay.addWidget(self._text("Bu oyuncu için rehabilitasyon planı yok.", "cellText"))
+            lay.addWidget(self._text("Standart 4 fazlı bir program oluşturup maddeleri işaretleyerek ilerlemeyi takip edebilirsin.",
+                                     "dateSub"))
+            lay.addSpacing(8)
+            start = self._button("Plan başlat", "aiBtn", 38, "plus", "#04140D")
+            start.clicked.connect(lambda: self._create_plan(pid))
+            lay.addWidget(start, 0, Qt.AlignmentFlag.AlignLeft)
+            lay.addSpacing(10)
         else:
             current = rehab_current_phase(plan)
             for pi, phase in enumerate(plan["phases"]):
-                pcl.addWidget(self._phase_widget(pid, pi, phase, current))
-            pcl.addStretch(1)
-        mid_w = QWidget()
-        mid = QVBoxLayout(mid_w)
-        mid.setContentsMargins(0, 0, 0, 0)
-        mid.setSpacing(16)
-        mid.addWidget(plan_card)
-        if r["status"] != "Hazır":
-            mid.addWidget(self._rtp_card(pid))
-        mid.addStretch(1)
-        cols.addWidget(mid_w, 1)
+                lay.addWidget(self._phase_widget(pid, pi, phase, current))
+        return card
 
-        # --- sağ: hazırlık + testler
-        right_w = QWidget()
-        right_w.setFixedWidth(340)
-        right = QVBoxLayout(right_w)
-        right.setContentsMargins(0, 0, 0, 0)
-        right.setSpacing(16)
-        ready, rl2 = self._card(margins=(20, 20, 20, 20), spacing=10)
-        rl2.addWidget(self._section_label("Dönüş hazırlığı"))
-        ring = ProgressRing(150)
-        if plan:
-            done, total = rehab_progress(plan)
-            ring.set_progress(done / total * 100 if total else 0, True)
-            ring.set_state_text("plan ilerlemesi")
-        else:
-            ring.set_progress(0, False)
-            ring.set_state_text("plan yok")
-        rl2.addWidget(ring, 0, Qt.AlignmentFlag.AlignHCenter)
-        right.addWidget(ready)
-
-        tests, tl = self._card(spacing=8)
-        th = QHBoxLayout()
-        th.addWidget(self._section_label("Son testler"))
-        th.addStretch(1)
-        tb = self._button("Ekle", "outlineSmall", 30, "plus")
+    def _file_tests_card(self, pid: str) -> QFrame:
+        card, lay = self._card(margins=(26, 22, 26, 18), spacing=8)
+        head = QHBoxLayout()
+        head.addWidget(self._section_label("Testler"))
+        head.addStretch(1)
+        tb = self._button("Test ekle", "outlineSmall", 32, "plus")
         tb.clicked.connect(lambda: self._add_test(pid))
-        th.addWidget(tb)
-        tl.addLayout(th)
+        head.addWidget(tb)
+        lay.addLayout(head)
         my_tests = sorted([t for t in self.d["tests"] if t.get("pid") == pid],
-                          key=lambda t: t.get("date", ""), reverse=True)[:4]
+                          key=lambda t: t.get("date", ""), reverse=True)[:10]
         if not my_tests:
-            tl.addWidget(self._text("Bu oyuncu için test kaydı yok."))
+            lay.addWidget(self._text("Bu oyuncu için test kaydı yok."))
         for t in my_tests:
             row = QFrame()
             row.setObjectName("rowLine")
@@ -12179,12 +12187,35 @@ class HealthWindow(DeptWindow):
             rh.addWidget(two_line(t.get("name", ""), f"{short_date(t.get('date', ''))} · hedef {t['target']:g}{t.get('unit', '')}",
                                   "fxOpp"), 1)
             rh.addWidget(self.test_result_chip(t), 0, Qt.AlignmentFlag.AlignVCenter)
-            tl.addWidget(row)
-        tl.addStretch(1)
-        right.addWidget(tests, 1)
-        cols.addWidget(right_w)
+            lay.addWidget(row)
+        return card
 
-        self.file_box.addLayout(cols, 1)
+    def _file_notes_card(self, pid: str) -> QFrame:
+        card, lay = self._card(margins=(26, 22, 26, 18), spacing=10)
+        lay.addWidget(self._section_label("Notlar"))
+        add_row = QHBoxLayout()
+        add_row.setSpacing(8)
+        self.note_edit = QLineEdit()
+        self.note_edit.setPlaceholderText("Not ekle…")
+        add_btn = self._button("Ekle", "outlineSmall", 38)
+        add_btn.clicked.connect(lambda: self._add_note_from_field(pid))
+        self.note_edit.returnPressed.connect(lambda: self._add_note_from_field(pid))
+        add_row.addWidget(self.note_edit, 1)
+        add_row.addWidget(add_btn)
+        lay.addLayout(add_row)
+        notes_list = list(reversed(self.d["notes"].get(pid, [])))[:15]
+        if not notes_list:
+            lay.addWidget(self._text("Henüz not yok."))
+        for n in notes_list:
+            row = QFrame()
+            row.setObjectName("rowLine")
+            rl = QVBoxLayout(row)
+            rl.setContentsMargins(0, 10, 0, 8)
+            rl.setSpacing(3)
+            rl.addWidget(self._text(f"{format_dt(n.get('ts', ''))} · {n.get('by', '')}", "dateSub"))
+            rl.addWidget(self._text(n.get("text", ""), "cellText"))
+            lay.addWidget(row)
+        return card
 
     def _scroll_card(self, card: QFrame) -> QWidget:
         return card
