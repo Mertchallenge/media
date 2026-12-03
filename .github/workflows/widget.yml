@@ -13,7 +13,7 @@ permissions:
 
 jobs:
   build-widget:
-    runs-on: macos-14   # Apple Silicon (arm64)
+    runs-on: macos-15   # Apple Silicon (arm64); macos-14 görüntüsü GitHub tarafından kullanımdan kalktı
     steps:
       - uses: actions/checkout@v4
 
