@@ -132,3 +132,8 @@ Maçlar sayfasının üstündeki "Süper Lig" anahtarı puan durumunu ve haftan�
 ## Ayıklama belleği (v1.7.6)
 Yüz tanıma kütüphanesi uzun ayıklamalarda fotoğraf başına ~100 MB bellek sızdırıyordu (41 GB'a çıkabiliyordu). Yüz analizi artık uygulamanın kendisini `--face-worker` ile başlatan ayrı bir alt işlemde çalışır; her 30 fotoğrafta (veya 4,5 GB'ı aşınca) yedek işlem devreye girer, eskisi kapanır ve bellek geri verilir. Alt işlem başlamazsa eski yönteme düşülür; zorla eski yöntem için `MEDIASTAFFKS_INPROC=1`. Günlükte "Analiz işlemi belleği" satırları görünür.
 
+
+## Sosyal sayfası (v1.8.0)
+- **Oyuncular:** "Tüm oyuncular" düğmesi seçim penceresini açar; hiç paylaşılmayanlar / en uzun süredir paylaşılmayan N oyuncu tek tıkla seçilir, yalnızca seçilenlerin görselleri hazırlanır.
+- **Önizleme:** Hazırla'dan önce seçili boyutlarda kadraj + logo gösterilir (← → ile fotoğraflar arasında gezilir).
+- **Paylaşım günlüğü:** Hazırlama bitince oyuncular tek onayla bugünün paylaşım kaydına eklenebilir.

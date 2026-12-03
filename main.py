@@ -125,7 +125,7 @@ from PyQt6.QtCore import (
 )
 from PyQt6.QtGui import (
     QPalette, QColor, QDesktopServices, QPainter, QPen, QPainterPath, QPolygonF,
-    QPixmap, QIcon, QFontDatabase, QDragEnterEvent, QDropEvent, QKeySequence, QShortcut, QImageReader
+    QPixmap, QImage, QIcon, QFontDatabase, QDragEnterEvent, QDropEvent, QKeySequence, QShortcut, QImageReader
 )
 from PyQt6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QGridLayout,
@@ -154,9 +154,9 @@ APP_TITLE = "Kocaelispor Medya Departmanı — Foto Ayıklama Sistemi"
 # --- Otomatik güncelleme ------------------------------------------------------------------
 # Bu sürüm numarasını her yeni özellik/düzeltmede bir artır (örn. "1.0.1").
 # GitHub Releases'teki en son "v<sürüm>" etiketiyle karşılaştırılır.
-APP_VERSION = "1.7.13"
+APP_VERSION = "1.8.0"
 # Yeni sürümde ne değişti (güncelleme penceresinde gösterilir; tek satır, Python metni):
-UPDATE_NOTES = "Paylaşım takibi: aynı oyuncunun iki yazımla (ör. Baku / Makana Baku) çift satır olması düzeltildi."
+UPDATE_NOTES = "Sosyal sayfası: oyuncu seçimi (en uzun süredir paylaşılmayanlar öne), hazırlamadan önce önizleme, hazırlananları tek onayla paylaşım günlüğüne işleme."
 # Bu kod, paketlenmiş uygulamanın (launcher.py) en az hangi "paket sürümü"nü gerektiriyor?
 # Yeni bir kütüphane/paketleme değişikliği gerekirse artır; eski paket güncellemeyi uygulamaz,
 # "yeniden kur" der (bash build_mac.sh).
@@ -4616,6 +4616,225 @@ class NewsPanel(QWidget):
         return row
 
 
+class SocialPlayersDialog(QDialog):
+    """Sosyal medya görseli hazırlanacak oyuncuları seçer; en uzun süredir paylaşılmayanlar öne çıkar."""
+
+    def __init__(self, rows: list, selected: "set | None", parent=None):
+        """rows: [(ad, fotoğraf_sayısı, gün|None)] — gün = son paylaşımdan bu yana, None = hiç paylaşılmadı.
+        selected None ise hepsi seçili gelir."""
+        super().__init__(parent)
+        self.setWindowTitle("Oyuncuları seç")
+        self.resize(500, 700)
+        self.rows = rows
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(22, 20, 22, 18)
+        lay.setSpacing(10)
+        title = QLabel("Hangi oyuncuların görselleri hazırlansın?")
+        title.setObjectName("pageTitle")
+        title.setWordWrap(True)
+        lay.addWidget(title)
+        quick = QHBoxLayout()
+        quick.setSpacing(8)
+        for text, fn in (("Hepsi", self._all), ("Hiçbiri", self._none), ("Hiç paylaşılmayanlar", self._never)):
+            b = QPushButton(text)
+            b.setObjectName("outlineSmall")
+            b.clicked.connect(fn)
+            quick.addWidget(b)
+        quick.addStretch(1)
+        lay.addLayout(quick)
+        top = QHBoxLayout()
+        top.setSpacing(8)
+        top.addWidget(QLabel("En uzun süredir paylaşılmayan"))
+        self.top_n = QSpinBox()
+        self.top_n.setRange(1, max(1, len(rows)))
+        self.top_n.setValue(min(8, max(1, len(rows))))
+        top.addWidget(self.top_n)
+        top.addWidget(QLabel("oyuncu"))
+        pick = QPushButton("Seç")
+        pick.setObjectName("smallBtn")
+        pick.clicked.connect(self._top)
+        top.addWidget(pick)
+        top.addStretch(1)
+        lay.addLayout(top)
+        self.checks = []
+        inner = QWidget()
+        il = QVBoxLayout(inner)
+        il.setContentsMargins(0, 0, 0, 0)
+        il.setSpacing(4)
+        # sıralama: hiç paylaşılmayanlar → en uzun süredir paylaşılmayanlar → yakın zamanda paylaşılanlar
+        ordered = sorted(rows, key=lambda r: (0, turkish_lower(r[0])) if r[2] is None else (1, -r[2], turkish_lower(r[0])))
+        for name, cnt, days in ordered:
+            when = "hiç paylaşılmadı" if days is None else ("bugün paylaşıldı" if days == 0 else f"{days} gün önce")
+            cb = QCheckBox(f"{name}   ·   {cnt} kare   ·   {when}")
+            cb.setProperty("player", name)
+            cb.setProperty("days", -1 if days is None else days)
+            cb.setChecked(selected is None or name in selected)
+            cb.toggled.connect(self._update_count)
+            il.addWidget(cb)
+            self.checks.append(cb)
+        il.addStretch(1)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setWidget(inner)
+        lay.addWidget(scroll, 1)
+        self.count_lab = QLabel("")
+        self.count_lab.setObjectName("dateSub")
+        lay.addWidget(self.count_lab)
+        row = QHBoxLayout()
+        row.addStretch(1)
+        cancel = QPushButton("İptal")
+        cancel.setObjectName("ghostBtn")
+        cancel.setFixedHeight(42)
+        cancel.clicked.connect(self.reject)
+        ok = QPushButton("Tamam")
+        ok.setObjectName("startBtn")
+        ok.setFixedSize(140, 42)
+        ok.clicked.connect(self.accept)
+        row.addWidget(cancel)
+        row.addWidget(ok)
+        lay.addLayout(row)
+        self._update_count()
+
+    def _set(self, pred):
+        for cb in self.checks:
+            cb.blockSignals(True)
+            cb.setChecked(pred(cb))
+            cb.blockSignals(False)
+        self._update_count()
+
+    def _all(self):
+        self._set(lambda cb: True)
+
+    def _none(self):
+        self._set(lambda cb: False)
+
+    def _never(self):
+        self._set(lambda cb: cb.property("days") == -1)
+
+    def _top(self):
+        n = self.top_n.value()
+        chosen = {cb.property("player") for cb in self.checks[:n]}
+        self._set(lambda cb: cb.property("player") in chosen)
+
+    def _update_count(self, *_):
+        n = sum(1 for c in self.checks if c.isChecked())
+        photos = sum(cnt for (name, cnt, _), c in zip(self._ordered_rows(), self.checks) if c.isChecked())
+        self.count_lab.setText(f"Seçilen: {n} oyuncu · {photos} fotoğraf")
+
+    def _ordered_rows(self):
+        return sorted(self.rows, key=lambda r: (0, turkish_lower(r[0])) if r[2] is None else (1, -r[2], turkish_lower(r[0])))
+
+    def result_players(self) -> set:
+        return {c.property("player") for c in self.checks if c.isChecked()}
+
+
+def bgr_to_pixmap(img, height: int) -> QPixmap:
+    """OpenCV BGR görüntüsünü verilen yüksekliğe ölçekleyip QPixmap yapar."""
+    h, w = img.shape[:2]
+    k = height / float(h)
+    small = cv2.resize(img, (max(1, int(w * k)), height), interpolation=cv2.INTER_AREA)
+    small = np.ascontiguousarray(small[:, :, :3])
+    qi = QImage(small.data, small.shape[1], small.shape[0], small.shape[1] * 3, QImage.Format.Format_BGR888)
+    return QPixmap.fromImage(qi.copy())
+
+
+class SocialPreviewDialog(QDialog):
+    """Hazırla'ya basmadan önce seçili boyutlarda kadraj + logo önizlemesi; fotoğraflar arasında gezilebilir."""
+
+    def __init__(self, jobs: list, settings: dict, formats: list, parent=None):
+        super().__init__(parent)
+        self.jobs, self.settings, self.formats = jobs, settings, formats
+        self.idx = 0
+        self.setWindowTitle("Önizleme")
+        self.resize(980, 720)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(22, 18, 22, 16)
+        lay.setSpacing(12)
+        self.title = QLabel("")
+        self.title.setObjectName("pageTitle")
+        self.title.setWordWrap(True)
+        lay.addWidget(self.title)
+        self.sub = QLabel("")
+        self.sub.setObjectName("dateSub")
+        lay.addWidget(self.sub)
+        self.row = QHBoxLayout()
+        self.row.setSpacing(18)
+        self.row.addStretch(1)
+        self.labels = []
+        for key, label, tw, th in formats:
+            col = QVBoxLayout()
+            pic = QLabel()
+            pic.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            cap = QLabel(label)
+            cap.setObjectName("dateSub")
+            cap.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            col.addWidget(pic, 1)
+            col.addWidget(cap)
+            self.row.addLayout(col)
+            self.labels.append(pic)
+        self.row.addStretch(1)
+        lay.addLayout(self.row, 1)
+        nav = QHBoxLayout()
+        prev = QPushButton("◀ Önceki")
+        prev.setObjectName("outlineSmall")
+        prev.clicked.connect(lambda: self._go(-1))
+        nxt = QPushButton("Sonraki ▶")
+        nxt.setObjectName("outlineSmall")
+        nxt.clicked.connect(lambda: self._go(1))
+        rnd = QPushButton("Rastgele")
+        rnd.setObjectName("outlineSmall")
+        rnd.clicked.connect(self._random)
+        close = QPushButton("Kapat")
+        close.setObjectName("startBtn")
+        close.setFixedSize(120, 40)
+        close.clicked.connect(self.accept)
+        nav.addWidget(prev)
+        nav.addWidget(nxt)
+        nav.addWidget(rnd)
+        nav.addStretch(1)
+        nav.addWidget(close)
+        lay.addLayout(nav)
+        QShortcut(QKeySequence(Qt.Key.Key_Left), self, activated=lambda: self._go(-1))
+        QShortcut(QKeySequence(Qt.Key.Key_Right), self, activated=lambda: self._go(1))
+        QTimer.singleShot(0, self._show)
+
+    def _go(self, d: int):
+        self.idx = (self.idx + d) % len(self.jobs)
+        self._show()
+
+    def _random(self):
+        import random
+        self.idx = random.randrange(len(self.jobs))
+        self._show()
+
+    def _show(self):
+        player, path = self.jobs[self.idx]
+        self.title.setText(f"{player}")
+        self.sub.setText(f"{os.path.basename(path)}  ·  {self.idx + 1} / {len(self.jobs)}  ·  ← → ile gez")
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            img = imread_unicode(path)
+            if img is None:
+                raise ValueError("okunamadı")
+            h, w = img.shape[:2]
+            if max(h, w) > 3000:
+                k = 3000.0 / max(h, w)
+                img = cv2.resize(img, (int(w * k), int(h * k)), interpolation=cv2.INTER_AREA)
+            s = self.settings
+            logo = load_logo_bgra(s["logo_kind"]) if s["logo"] else None
+            focus = find_focus_point(img) if s["mode"] == "Kırp" else (0.5, 0.5)
+            max_h = max(260, self.height() - 200)
+            for pic, (key, label, tw, th) in zip(self.labels, self.formats):
+                out = render_social(img, tw, th, s["mode"], focus, logo, s["logo_pos"], s["logo_size"])
+                pic.setPixmap(bgr_to_pixmap(out, max_h))
+        except Exception as e:  # noqa: BLE001
+            for pic in self.labels:
+                pic.setText(f"Önizlenemedi: {e}")
+        finally:
+            QApplication.restoreOverrideCursor()
+
+
 class SharePage(QWidget):
     TABS = ("Sosyal medya", "İçerik dengesi")
 
@@ -4626,6 +4845,8 @@ class SharePage(QWidget):
         self.extra = load_medya_extra()
         self.social_worker = None
         self._social_extra_folder = ""
+        self._social_players = None          # None = tüm oyuncular; yoksa seçili oyuncu adları kümesi
+        self._social_run_players = []
         self._build()
 
     # ---------------------------------------------------------------- iskelet
@@ -4675,6 +4896,8 @@ class SharePage(QWidget):
             self._refresh_tab()
 
     def set_folder(self, folder: str):
+        if (folder or "") != self.root:
+            self._social_players = None
         self.root = folder if folder and os.path.isdir(folder) else ""
         self.folder_label.set_full_text(self.root or "Çıktı klasörü seçilmedi")
         self.folder_label.setProperty("filled", bool(self.root))
@@ -4805,6 +5028,21 @@ class SharePage(QWidget):
         src_row.addStretch(1)
         c.addLayout(src_row)
 
+        c.addWidget(self.win._section_label("Oyuncular"))
+        ply_row = QHBoxLayout()
+        ply_row.setSpacing(10)
+        self.players_btn = QPushButton("Tüm oyuncular")
+        self.players_btn.setObjectName("outlineSmall")
+        self.players_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.players_btn.clicked.connect(self._pick_players)
+        ply_row.addWidget(self.players_btn)
+        ply_hint = QLabel("Yalnızca seçtiklerin hazırlanır · en uzun süredir paylaşılmayanlar listenin başında")
+        ply_hint.setObjectName("dateSub")
+        ply_row.addWidget(ply_hint)
+        ply_row.addStretch(1)
+        self.players_btn.setEnabled(self.src_combo.currentText() != "Başka klasör")
+        c.addLayout(ply_row)
+
         c.addWidget(self.win._section_label("Boyutlar"))
         fmt_row = QHBoxLayout()
         fmt_row.setSpacing(18)
@@ -4874,6 +5112,11 @@ class SharePage(QWidget):
         self.social_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.social_btn.clicked.connect(self._social_run)
         btn_row.addWidget(self.social_btn)
+        self.social_preview = QPushButton("Önizleme")
+        self.social_preview.setObjectName("outlineSmall")
+        self.social_preview.setToolTip("Seçili boyutlarda kadraj ve logoyu işlemeden önce göster")
+        self.social_preview.clicked.connect(self._social_preview)
+        btn_row.addWidget(self.social_preview)
         self.social_open = QPushButton("Çıktıyı aç")
         self.social_open.setObjectName("outlineSmall")
         self.social_open.setEnabled(False)
@@ -4898,7 +5141,38 @@ class SharePage(QWidget):
 
     def _social_source(self, *args):
         self.other_btn.setVisible(self.src_combo.currentText() == "Başka klasör")
+        self.players_btn.setEnabled(self.src_combo.currentText() != "Başka klasör")
         self._social_changed()
+
+    def _social_player_rows(self) -> list:
+        """[(ad, fotoğraf_sayısı, son paylaşımdan bu yana gün|None)] — kaynak: çıktı klasöründeki oyuncu klasörleri."""
+        counts: dict = {}
+        for player, _ in list_social_jobs(self.root, SOCIAL_SOURCES[0]):
+            counts[player] = counts.get(player, 0) + 1
+        universe = self.win._share_universe()
+        cmap = share_canonical_map(universe, list(counts))
+        waiting = dict(share_overview(load_share_log(), universe, date.today(), limit=10 ** 6)["waiting"])
+        return [(n, c, waiting.get(cmap.get(n, n))) for n, c in counts.items()]
+
+    def _pick_players(self):
+        if not self.root:
+            self.social_status.setText("Önce çıktı klasörü seç.")
+            return
+        rows = self._social_player_rows()
+        if not rows:
+            self.social_status.setText("Çıktı klasöründe oyuncu fotoğrafı bulunamadı.")
+            return
+        dlg = SocialPlayersDialog(rows, self._social_players, self)
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            chosen = dlg.result_players()
+            self._social_players = None if len(chosen) == len(rows) else chosen
+            self._social_changed()
+
+    def _update_players_button(self):
+        if self._social_players is None:
+            self.players_btn.setText("Tüm oyuncular")
+        else:
+            self.players_btn.setText(f"{len(self._social_players)} oyuncu seçili")
 
     def _pick_other_folder(self):
         folder = QFileDialog.getExistingDirectory(self, "Fotoğrafların bulunduğu klasörü seç")
@@ -4921,16 +5195,21 @@ class SharePage(QWidget):
 
     def _social_jobs(self) -> list:
         s = self._social_settings()
-        return list_social_jobs(self.root, s["source"], self._social_extra_folder)
+        jobs = list_social_jobs(self.root, s["source"], self._social_extra_folder)
+        if s["source"] != "Başka klasör" and self._social_players is not None:
+            jobs = [j for j in jobs if j[0] in self._social_players]
+        return jobs
 
     def _refresh_social_summary(self):
         s = self._social_settings()
         if s["source"] != "Başka klasör" and not self.root:
             self.social_summary.setText("Önce çıktı klasörü seç.")
             return
+        self._update_players_button()
         jobs = self._social_jobs()
         nf = len(s["formats"])
-        self.social_summary.setText(f"{len(jobs)} fotoğraf × {nf} boyut = {len(jobs) * nf} görsel")
+        who = f"{len({j[0] for j in jobs})} oyuncu · " if s["source"] != "Başka klasör" else ""
+        self.social_summary.setText(f"{who}{len(jobs)} fotoğraf × {nf} boyut = {len(jobs) * nf} görsel")
 
     def _social_run(self):
         if self.social_worker is not None and self.social_worker.isRunning():
@@ -4954,6 +5233,7 @@ class SharePage(QWidget):
             return
         formats = [f for f in SOCIAL_FORMATS if f[0] in s["formats"]]
         self.win.last_social_players = sorted({p for p, _ in jobs}, key=turkish_lower)
+        self._social_run_players = self.win.last_social_players if s["source"] != "Başka klasör" else []
         out_root = os.path.join(base, SOCIAL_FOLDER_NAME)
         self._social_out = out_root
         self.social_bar.setRange(0, len(jobs) * len(formats))
@@ -4967,12 +5247,53 @@ class SharePage(QWidget):
         self.social_worker.done_signal.connect(self._social_done)
         self.social_worker.start()
 
+    def _social_preview(self):
+        s = self._social_settings()
+        if not s["formats"]:
+            self.social_status.setText("Önizleme için en az bir boyut seç.")
+            return
+        if s["source"] == "Başka klasör" and not self._social_extra_folder:
+            self.social_status.setText("Kaynak klasörü seç.")
+            return
+        if s["source"] != "Başka klasör" and not self.root:
+            self.social_status.setText("Önce çıktı klasörü seç.")
+            return
+        jobs = self._social_jobs()
+        if not jobs:
+            self.social_status.setText("Önizlenecek fotoğraf bulunamadı.")
+            return
+        formats = [f for f in SOCIAL_FORMATS if f[0] in s["formats"]]
+        SocialPreviewDialog(jobs, s, formats, self).exec()
+
     def _social_done(self, written: int, out_root: str):
         self.social_btn.setText("Hazırla")
         self.social_btn.setEnabled(True)
-        self.social_status.setText(f"{written} görsel hazırlandı → {out_root}")
+        cancelled = bool(self.social_worker is not None and getattr(self.social_worker, "_cancel", False))
+        self.social_status.setText(f"{written} görsel hazırlandı → {out_root}" + (" (durduruldu)" if cancelled else ""))
         self.social_open.setEnabled(os.path.isdir(out_root))
         QApplication.beep()
+        players = list(self._social_run_players)
+        if players and written and not cancelled:
+            self._offer_share_log(players)
+
+    def _offer_share_log(self, players: list):
+        """Hazırlanan oyuncuları tek onayla bugünün paylaşım kaydına ekler (takip sayfasındaki sıra güncellensin)."""
+        universe = self.win._share_universe()
+        cmap = share_canonical_map(universe, players)
+        names = sorted({cmap.get(p, p) for p in players}, key=turkish_lower)
+        shown = ", ".join(names[:8]) + (f" … (+{len(names) - 8})" if len(names) > 8 else "")
+        ans = QMessageBox.question(
+            self, "Paylaşım günlüğü",
+            f"{len(names)} oyuncunun görselleri hazırlandı:\n{shown}\n\n"
+            "Bugünün tarihiyle paylaşım günlüğüne işlensin mi?\n(Tarihi/oyuncuları sonra Paylaşım geçmişinden değiştirebilirsin.)")
+        if ans == QMessageBox.StandardButton.Yes:
+            add_share_entry(date.today(), names)
+            self._social_run_players = []
+            try:
+                self.win._refresh_share_track()
+            except Exception:  # noqa: BLE001
+                pass
+            self.social_status.setText(self.social_status.text() + " · paylaşım günlüğüne işlendi")
 
     def _social_open(self):
         out = getattr(self, "_social_out", "")
