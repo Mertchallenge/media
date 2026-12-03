@@ -154,9 +154,9 @@ APP_TITLE = "Kocaelispor Medya Departmanı — Foto Ayıklama Sistemi"
 # --- Otomatik güncelleme ------------------------------------------------------------------
 # Bu sürüm numarasını her yeni özellik/düzeltmede bir artır (örn. "1.0.1").
 # GitHub Releases'teki en son "v<sürüm>" etiketiyle karşılaştırılır.
-APP_VERSION = "1.9.4"
+APP_VERSION = "1.9.5"
 # Yeni sürümde ne değişti (güncelleme penceresinde gösterilir; tek satır, Python metni):
-UPDATE_NOTES = "Sağlık: oyuncu dosyası sadeleştirildi — üstte tek özet kartı, altında sekmeler (Rehabilitasyon · Testler · Notlar · Geçmiş)."
+UPDATE_NOTES = "Her bölüme (Sağlık, İdari, Teknik kadro, Diyetisyen) kulübün haftalık programı eklendi — soldaki menüde \"Program\"."
 # Bu kod, paketlenmiş uygulamanın (launcher.py) en az hangi "paket sürümü"nü gerektiriyor?
 # Yeni bir kütüphane/paketleme değişikliği gerekirse artır; eski paket güncellemeyi uygulamaz,
 # "yeniden kur" der (bash build_mac.sh).
@@ -10888,6 +10888,133 @@ def wellness_avg(rec: dict):
 # DEPARTMAN PENCERESİ TABANI
 # ==========================================================================================
 
+class ClubProgramView(QWidget):
+    """Kulübün haftalık programı (yemek, salon, antrenman, kamp, maç) — salt okunur; bölümlerde ortak kullanılır."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.index = None
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(12)
+        head = QHBoxLayout()
+        head.setSpacing(10)
+        self.title = QLabel("")
+        self.title.setObjectName("rowTitle")
+        self.title.setWordWrap(True)
+        head.addWidget(self.title, 1)
+        self.prev_btn = QPushButton("‹ Önceki")
+        self.next_btn = QPushButton("Sonraki ›")
+        for b, delta in ((self.prev_btn, -1), (self.next_btn, 1)):
+            b.setObjectName("ghostBtn")
+            b.setFixedHeight(34)
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+            b.clicked.connect(lambda _=False, d=delta: self._shift(d))
+            head.addWidget(b)
+        layout.addLayout(head)
+        inner = QWidget()
+        self.cols = QHBoxLayout(inner)
+        self.cols.setContentsMargins(0, 0, 0, 0)
+        self.cols.setSpacing(10)
+        area = QScrollArea()
+        area.setWidgetResizable(True)
+        area.setFrameShape(QFrame.Shape.NoFrame)
+        area.setWidget(inner)
+        layout.addWidget(area, 1)
+
+    @staticmethod
+    def _default_index() -> int:
+        today = date.today().isoformat()
+        for i, pr in enumerate(PROGRAMS):
+            if pr["start"] <= today <= pr.get("end", pr["start"]):
+                return i
+        later = [i for i, pr in enumerate(PROGRAMS) if pr["start"] > today]
+        return later[0] if later else len(PROGRAMS) - 1
+
+    def _shift(self, delta: int):
+        if PROGRAMS and self.index is not None:
+            self.index = max(0, min(len(PROGRAMS) - 1, self.index + delta))
+            self.refresh(keep_index=True)
+
+    def refresh(self, keep_index: bool = False):
+        clear_layout(self.cols)
+        if not PROGRAMS:
+            self.title.setText("")
+            self.prev_btn.setEnabled(False)
+            self.next_btn.setEnabled(False)
+            empty = QLabel("Henüz haftalık program eklenmedi.")
+            empty.setObjectName("emptyHint")
+            self.cols.addWidget(empty)
+            return
+        if not keep_index or self.index is None:
+            self.index = self._default_index()
+        pr = PROGRAMS[self.index]
+        self.prev_btn.setEnabled(self.index > 0)
+        self.next_btn.setEnabled(self.index < len(PROGRAMS) - 1)
+        styles = MainWindow.PROGRAM_KIND_STYLE
+
+        def dm(iso):
+            d = date.fromisoformat(iso)
+            return f"{d.day:02d}.{d.month:02d}"
+        end = pr.get("end", pr["start"])
+        bits = [pr.get("title", "Program"), pr.get("subtitle", "")]
+        if pr.get("coach"):
+            bits.append(f"{pr['coach']} · Teknik Direktör")
+        bits.append(f"{dm(pr['start'])} – {dm(end)}.{date.fromisoformat(end).year}")
+        self.title.setText("  ·  ".join(b for b in bits if b))
+
+        by_day = {}
+        for it in pr["items"]:
+            by_day.setdefault(it["date"], []).append(it)
+        today_iso = date.today().isoformat()
+        day = date.fromisoformat(pr["start"])
+        last = date.fromisoformat(end)
+        while day <= last:
+            iso = day.isoformat()
+            items = sorted(by_day.get(iso, []), key=lambda i: i.get("time") or "99:99")
+            is_off = any(i.get("kind") == "off" for i in items)
+            col = QFrame()
+            col.setObjectName("progCol")
+            col.setMinimumWidth(150)
+            col.setStyleSheet(f"QFrame#progCol {{ background: {K_CARD}; border-radius: 14px; "
+                              f"border: 1px solid {K_GREEN if iso == today_iso else K_LINE}; }}")
+            lay = QVBoxLayout(col)
+            lay.setContentsMargins(10, 10, 10, 10)
+            lay.setSpacing(8)
+            title = QLabel(f"{DAYS_TR[day.weekday()]}\n{day.day:02d}.{day.month:02d}.{day.year}")
+            title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            title.setStyleSheet(f"color: {K_GREEN_HI if iso == today_iso else K_TEXT}; font-weight: 700; "
+                                "background: transparent; border: none;")
+            lay.addWidget(title)
+            if is_off:
+                fg, bg, bd = styles["off"]
+                off = QLabel("İZİN\nOFF")
+                off.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                off.setStyleSheet(f"color: {fg}; background: {bg}; border: 1px solid {bd}; border-radius: 10px; "
+                                  "font-weight: 700; padding: 18px 6px;")
+                lay.addWidget(off, 1)
+            else:
+                for it in items:
+                    fg, bg, bd = styles.get(it.get("kind", "meal"), styles["meal"])
+                    cell = QFrame()
+                    cell.setObjectName("progCell")
+                    cell.setStyleSheet(f"QFrame#progCell {{ background: {bg}; border: 1px solid {bd}; border-radius: 10px; }}")
+                    cl = QVBoxLayout(cell)
+                    cl.setContentsMargins(8, 6, 8, 8)
+                    cl.setSpacing(2)
+                    t = QLabel(it.get("time") or "—")
+                    t.setStyleSheet(f"color: {fg}; font-weight: 700; background: transparent; border: none;")
+                    n = QLabel(it.get("title", ""))
+                    n.setWordWrap(True)
+                    n.setStyleSheet(f"color: {K_TEXT}; background: transparent; border: none;")
+                    cl.addWidget(t)
+                    cl.addWidget(n)
+                    lay.addWidget(cell)
+                lay.addStretch(1)
+            self.cols.addWidget(col, 1)
+            day += timedelta(days=1)
+
+
 class DeptWindow(UiKit, QMainWindow):
     """Sol menü + başlık + sayfa yığını iskeleti. Alt sınıflar build_pages() ve on_page() yazar."""
 
@@ -11079,6 +11206,19 @@ class DeptWindow(UiKit, QMainWindow):
             self.page_sub.setText(self.META[index][1])
         self.on_page(index)
 
+    def _build_club_program_page(self):
+        """Ortak 'Program' sayfası: (sayfa, yenileme işlevi)."""
+        view = ClubProgramView()
+        self.club_program = view
+        page = QWidget()
+        lay = QVBoxLayout(page)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.addWidget(view, 1)
+        return page
+
+    def _refresh_club_program(self):
+        self.club_program.refresh()
+
     def _refreshable_page(self):
         inner = QWidget()
         box = QVBoxLayout(inner)
@@ -11193,8 +11333,9 @@ class HealthWindow(DeptWindow):
     TITLE = "Sağlık"
     LABEL = "SAĞLIK"
     NAV = [("panel", "Panel"), ("users", "Oyuncular"), ("cross", "Sakatlık"), ("activity", "Rehab"),
-           ("check", "Testler"), ("calendar", "Randevu"), ("heart", "Günlük"), ("file", "Rapor")]
-    PAGE_FILE = 8
+           ("check", "Testler"), ("calendar", "Randevu"), ("heart", "Günlük"), ("file", "Rapor"),
+           ("calendar", "Program")]
+    PAGE_FILE = 9
     META = [
         ("Sağlık Paneli", "Kocaelispor Sağlık Birimi · yalnızca yetkili personel"),
         ("Oyuncular", "Kadronun sağlık durumu"),
@@ -11204,9 +11345,10 @@ class HealthWindow(DeptWindow):
         ("Randevular", "Doktor, fizyoterapi ve ölçüm randevuları"),
         ("Günlük kontrol", "Uyku, enerji, kas durumu ve ruh hali · oyuncu bildirimleri de burada"),
         ("Raporlar", "Sakatlık ve rehabilitasyon özetleri"),
+        ("Haftalık program", "Kulübün haftalık programı: yemek, salon, antrenman, maç"),
         ("Oyuncu dosyası", ""),
     ]
-    NAV_OF_PAGE = {8: 1}
+    NAV_OF_PAGE = {9: 1}
 
     # ------------------------------------------------------------------ durum
     def init_state(self):
@@ -11276,6 +11418,7 @@ class HealthWindow(DeptWindow):
         pages.append(self._build_wellness_page())
         page, self.report_box = self._refreshable_page()
         pages.append(page)
+        pages.append(self._build_club_program_page())
         page, self.file_box = self._refreshable_page()
         pages.append(page)
         return pages
@@ -11298,6 +11441,8 @@ class HealthWindow(DeptWindow):
         elif index == 7:
             self._refresh_reports()
         elif index == 8:
+            self._refresh_club_program()
+        elif index == 9:
             self._refresh_file()
 
     def open_player_file(self, pid: str):
@@ -12327,7 +12472,8 @@ class AdminWindow(DeptWindow):
     TITLE = "İdari"
     LABEL = "İDARİ"
     NAV = [("panel", "Panel"), ("briefcase", "Sözleşme"), ("plane", "Seyahat"), ("file", "Belgeler"),
-           ("check", "Görevler"), ("users", "Rehber"), ("megaphone", "Duyuru"), ("key", "Erişim")]
+           ("check", "Görevler"), ("users", "Rehber"), ("megaphone", "Duyuru"), ("key", "Erişim"),
+           ("calendar", "Program")]
     META = [
         ("İdari Panel", "Sözleşme, lisans, seyahat, belge ve görev takibi"),
         ("Sözleşmeler", "Sözleşme ve lisans bitiş tarihleri"),
@@ -12337,6 +12483,7 @@ class AdminWindow(DeptWindow):
         ("Kişi rehberi", "Telefon, acil durum kişisi ve pasaport tarihleri"),
         ("Duyurular", "Teknik kadro ve futbolculara duyuru"),
         ("Erişim", "Futbolcu PIN yönetimi"),
+        ("Haftalık program", "Kulübün haftalık programı: yemek, salon, antrenman, maç"),
     ]
 
     def init_state(self):
@@ -12362,11 +12509,13 @@ class AdminWindow(DeptWindow):
             page, box = self._refreshable_page()
             setattr(self, name, box)
             pages.append(page)
+        pages.append(self._build_club_program_page())
         return pages
 
     def on_page(self, index: int):
         (self._refresh_panel, self._refresh_contracts, self._refresh_travel, self._refresh_docs,
-         self._refresh_tasks, self._refresh_contacts, self._refresh_news, self._refresh_access)[index]()
+         self._refresh_tasks, self._refresh_contacts, self._refresh_news, self._refresh_access,
+         self._refresh_club_program)[index]()
 
     def _expiries(self) -> list:
         """Sözleşme, lisans, pasaport ve belge bitişlerini tek listede toplar (yakından uzağa)."""
@@ -12784,7 +12933,8 @@ class StaffWindow(DeptWindow):
     TITLE = "Teknik kadro"
     LABEL = "TEKNİK"
     NAV = [("panel", "Panel"), ("calendar", "Hafta"), ("board", "Antrenman"), ("trophy", "Maç"),
-           ("file", "Rapor"), ("users", "Kadro"), ("activity", "İstatistik"), ("check", "Değerlendirme")]
+           ("file", "Rapor"), ("users", "Kadro"), ("activity", "İstatistik"), ("check", "Değerlendirme"),
+           ("calendar", "Program")]
     META = [
         ("Teknik Kadro Paneli", "Antrenman, maç hazırlığı ve kadro durumu"),
         ("Haftalık plan", "Antrenmanlar ve maçlar bir bakışta"),
@@ -12794,6 +12944,7 @@ class StaffWindow(DeptWindow):
         ("Kadro durumu", "Oyuncuların sahaya çıkabilirlik durumu"),
         ("İstatistik", "Sezon istatistikleri ve antrenman katılımı"),
         ("Değerlendirme", "Oyuncu değerlendirme notları"),
+        ("Haftalık program", "Kulübün haftalık programı: yemek, salon, antrenman, maç"),
     ]
 
     def init_state(self):
@@ -12827,11 +12978,13 @@ class StaffWindow(DeptWindow):
             page, box = self._refreshable_page()
             setattr(self, name, box)
             pages.append(page)
+        pages.append(self._build_club_program_page())
         return pages
 
     def on_page(self, index: int):
         (self._refresh_panel, self._refresh_week, self._refresh_training, self._refresh_match,
-         self._refresh_reports, self._refresh_squad, self._refresh_stats, self._refresh_eval)[index]()
+         self._refresh_reports, self._refresh_squad, self._refresh_stats, self._refresh_eval,
+         self._refresh_club_program)[index]()
 
     # --- Panel -----------------------------------------------------------------------------
     def _refresh_panel(self):
@@ -13710,13 +13863,14 @@ class DietWindow(DeptWindow):
     TITLE = "Diyetisyen"
     LABEL = "DİYET"
     NAV = [("panel", "Panel"), ("activity", "Ölçümler"), ("board", "Planlar"),
-           ("calendar", "Menü"), ("heart", "Alerji")]
+           ("calendar", "Menü"), ("heart", "Alerji"), ("calendar", "Program")]
     META = [
         ("Diyetisyen Paneli", "Takip, uyarılar ve bugünün menüsü"),
         ("Vücut ölçümleri", "Kilo, yağ oranı ve kas kütlesi trendi"),
         ("Beslenme planları", "Oyuncu bazında hedef, kalori ve makrolar"),
         ("Haftalık menü", "Antrenman, maç ve dinlenme günü menüleri"),
         ("Alerji ve takviyeler", "Kısıtlar, intoleranslar ve kullanılan takviyeler"),
+        ("Haftalık program", "Kulübün haftalık programı: yemek, salon, antrenman, maç"),
     ]
 
     def init_state(self):
@@ -13736,11 +13890,12 @@ class DietWindow(DeptWindow):
             page, box = self._refreshable_page()
             setattr(self, name, box)
             pages.append(page)
+        pages.append(self._build_club_program_page())
         return pages
 
     def on_page(self, index: int):
         (self._refresh_panel, self._refresh_body, self._refresh_plans, self._refresh_menu,
-         self._refresh_allergy)[index]()
+         self._refresh_allergy, self._refresh_club_program)[index]()
 
     # --- yardımcılar -----------------------------------------------------------------------
     def _records(self, pid: str) -> list:
