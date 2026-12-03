@@ -154,9 +154,9 @@ APP_TITLE = "Kocaelispor Medya Departmanı — Foto Ayıklama Sistemi"
 # --- Otomatik güncelleme ------------------------------------------------------------------
 # Bu sürüm numarasını her yeni özellik/düzeltmede bir artır (örn. "1.0.1").
 # GitHub Releases'teki en son "v<sürüm>" etiketiyle karşılaştırılır.
-APP_VERSION = "1.9.2"
+APP_VERSION = "1.9.3"
 # Yeni sürümde ne değişti (güncelleme penceresinde gösterilir; tek satır, Python metni):
-UPDATE_NOTES = "Kullanıcı girişi (kullanıcı adı + şifre) kaldırıldı; uygulama eskisi gibi doğrudan açılır."
+UPDATE_NOTES = "Departman seçim ekranına \"Widget ekle\" düğmesi eklendi (masaüstü widget'larını tek tıkla kurar)."
 # Bu kod, paketlenmiş uygulamanın (launcher.py) en az hangi "paket sürümü"nü gerektiriyor?
 # Yeni bir kütüphane/paketleme değişikliği gerekirse artır; eski paket güncellemeyi uygulamaz,
 # "yeniden kur" der (bash build_mac.sh).
@@ -14567,6 +14567,14 @@ class LauncherWindow(UiKit, QMainWindow):
         greet_row = QHBoxLayout()
         greet_row.addWidget(self.greet_label)
         greet_row.addStretch(1)
+        self.widget_btn = None
+        if sys.platform == "darwin":
+            self.widget_btn = QPushButton("＋  Widget ekle")
+            self.widget_btn.setObjectName("outlineSmall")
+            self.widget_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            self.widget_btn.setToolTip("Masaüstü widget'larını (paylaşım takibi, program, maç, doğum günleri) kurar")
+            self.widget_btn.clicked.connect(self._install_widgets_clicked)
+            greet_row.addWidget(self.widget_btn)
         self.update_btn = QPushButton(f"↻  Güncellemeyi denetle  ·  v{APP_VERSION}")
         self.update_btn.setObjectName("outlineSmall")
         self.update_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -14616,6 +14624,30 @@ class LauncherWindow(UiKit, QMainWindow):
         footer.addWidget(self._text("Departman verileri bu bilgisayarda saklanır, diğer departmanlar göremez.",
                                     "dateSub", False))
         outer.addLayout(footer)
+
+    def _install_widgets_clicked(self):
+        w = getattr(self, "_widget_worker", None)
+        if w is not None and w.isRunning():
+            return
+        self.widget_btn.setEnabled(False)
+        self.widget_btn.setText("İndiriliyor…")
+        w = WidgetInstallWorker(self)
+        self._widget_worker = w
+        w.status.connect(lambda t: self.widget_btn.setText(t))
+
+        def finished(ok: bool, detail: str):
+            self.widget_btn.setEnabled(True)
+            self.widget_btn.setText("＋  Widget ekle")
+            if ok:
+                QMessageBox.information(
+                    self, "Widget'lar kuruldu",
+                    "Çıkan bilgi penceresinde Tamam'a bas, sonra:\n"
+                    "masaüstüne sağ tık → Widget'ları Düzenle → MediaStaffKS → istediğin widget'ı sürükle.\n\n"
+                    "Listede görünmezse Mac'i yeniden başlat.")
+            else:
+                QMessageBox.warning(self, "Widget kurulamadı", detail)
+        w.done.connect(finished)
+        w.start()
 
     def _check_updates_clicked(self):
         self.update_btn.setEnabled(False)
