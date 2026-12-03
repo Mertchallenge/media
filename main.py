@@ -154,9 +154,9 @@ APP_TITLE = "Kocaelispor Medya Departmanı — Foto Ayıklama Sistemi"
 # --- Otomatik güncelleme ------------------------------------------------------------------
 # Bu sürüm numarasını her yeni özellik/düzeltmede bir artır (örn. "1.0.1").
 # GitHub Releases'teki en son "v<sürüm>" etiketiyle karşılaştırılır.
-APP_VERSION = "1.9.6"
+APP_VERSION = "1.9.7"
 # Yeni sürümde ne değişti (güncelleme penceresinde gösterilir; tek satır, Python metni):
-UPDATE_NOTES = "Aleksandar Jovanović kadrodan çıkarıldı. Paylaşım geçmişi: sıralama seçeneği, \"kaç gün önce\" renkleri, mevkiye göre ve haftalık paylaşım analizi."
+UPDATE_NOTES = "Paylaşım geçmişi yeniden düzenlendi: analizler sekmelere ayrıldı (Oyuncular · Mevkiye göre · Haftalık), taşan satırlar kalktı."
 # Bu kod, paketlenmiş uygulamanın (launcher.py) en az hangi "paket sürümü"nü gerektiriyor?
 # Yeni bir kütüphane/paketleme değişikliği gerekirse artır; eski paket güncellemeyi uygulamaz,
 # "yeniden kur" der (bash build_mac.sh).
@@ -5398,7 +5398,7 @@ class SharePage(QWidget):
 
 class ShareStatRow(QWidget):
     """Paylaşım istatistiği satırı: sıra · avatar · ad · çubuk · sayı · son paylaşım (tek parça çizilir)."""
-    RANK_W, AV, NAME_W, COUNT_W, LAST_W = 26, 30, 170, 36, 150
+    RANK_W, AV, NAME_W, COUNT_W, LAST_W = 26, 30, 160, 30, 170
 
     def __init__(self, rank: int, name: str, count: int, ratio: float, last_text: str, parent=None, last_color: str = ""):
         super().__init__(parent)
@@ -5407,7 +5407,7 @@ class ShareStatRow(QWidget):
         self.ratio, self.last_text = max(0.0, min(1.0, ratio)), last_text
         self.pix = get_player_photo_pixmap(name, self.AV)
         self.setFixedHeight(44)
-        self.setMinimumWidth(480)
+        self.setMinimumWidth(440)
         self.setToolTip(name)
 
     def paintEvent(self, event):
@@ -5460,6 +5460,50 @@ class ShareStatRow(QWidget):
         p.end()
 
 
+class ShareBarRow(QWidget):
+    """Etiket · çubuk · değer (· alt not) — mevki ve haftalık analiz satırı."""
+    def __init__(self, label: str, value: str, ratio: float, note: str = "", empty: bool = False, parent=None):
+        super().__init__(parent)
+        self.label, self.value, self.note, self.empty = label, value, note, empty
+        self.ratio = max(0.0, min(1.0, ratio))
+        self.setFixedHeight(44)
+        self.setMinimumWidth(360)
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        w, h = self.width(), self.height()
+        p.setPen(QPen(QColor(K_LINE), 1))
+        p.drawLine(0, 0, w, 0)
+        f = p.font()
+        f.setPointSizeF(max(f.pointSizeF(), 10.5))
+        p.setFont(f)
+        label_w, val_w, note_w = 150, 44, (190 if self.note else 0)
+        p.setPen(QColor(K_TEXT))
+        bold = p.font()
+        bold.setBold(True)
+        p.setFont(bold)
+        p.drawText(QRectF(0, 0, label_w, h), int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft), self.label)
+        normal = p.font()
+        normal.setBold(False)
+        p.setFont(normal)
+        x0 = label_w + 10
+        x1 = w - val_w - note_w - 14
+        if x1 > x0:
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor(K_LINE))
+            p.drawRoundedRect(QRectF(x0, (h - 10) / 2.0, x1 - x0, 10), 5, 5)
+            if self.ratio > 0:
+                p.setBrush(QColor(K_GREEN))
+                p.drawRoundedRect(QRectF(x0, (h - 10) / 2.0, max(10.0, (x1 - x0) * self.ratio), 10), 5, 5)
+        p.setPen(QColor(K_AMBER if self.empty else K_GREEN_HI))
+        p.drawText(QRectF(x1 + 6, 0, val_w, h), int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight), self.value)
+        if self.note:
+            p.setPen(QColor(K_MUTED))
+            p.drawText(QRectF(w - note_w, 0, note_w, h), int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight), self.note)
+        p.end()
+
+
 class ShareHistoryDialog(QDialog):
     """Paylaşım geçmişi (tarih tarih) + en çok / en az paylaşılan oyuncu istatistiği."""
     PERIODS = (("Tüm zamanlar", None), ("Son 30 gün", 30), ("Son 90 gün", 90))
@@ -5486,30 +5530,55 @@ class ShareHistoryDialog(QDialog):
         self.period.currentIndexChanged.connect(self.refresh)
         head.addWidget(QLabel("İstatistik dönemi"))
         head.addWidget(self.period)
-        self.sort_combo = QComboBox()
-        for label in self.SORTS:
-            self.sort_combo.addItem(label)
-        self.sort_combo.setMinimumHeight(34)
-        self.sort_combo.currentIndexChanged.connect(self.refresh)
-        head.addSpacing(12)
-        head.addWidget(QLabel("Sıralama"))
-        head.addWidget(self.sort_combo)
         lay.addLayout(head)
         self.chips = QHBoxLayout()
         self.chips.setSpacing(10)
         lay.addLayout(self.chips)
-        self.insights_box = QVBoxLayout()
-        self.insights_box.setSpacing(6)
-        lay.addLayout(self.insights_box)
         body = QHBoxLayout()
         body.setSpacing(18)
-        left_card, ll = self._mk_card("En çok paylaşılanlar")
+        left_card, ll = self._mk_card("Analiz")
+        # sekmeler: Oyuncular · Mevki · Haftalık
+        tabs = QHBoxLayout()
+        tabs.setSpacing(6)
+        self.tab_btns = []
+        for i, label in enumerate(("Oyuncular", "Mevkiye göre", "Haftalık")):
+            tb = QPushButton(label)
+            tb.setObjectName("ghostBtn")
+            tb.setCheckable(True)
+            tb.setFixedHeight(32)
+            tb.setCursor(Qt.CursorShape.PointingHandCursor)
+            tb.clicked.connect(lambda checked=False, k=i: self._set_tab(k))
+            tabs.addWidget(tb)
+            self.tab_btns.append(tb)
+        tabs.addStretch(1)
+        self.sort_combo = QComboBox()
+        for label in self.SORTS:
+            self.sort_combo.addItem(label)
+        self.sort_combo.setMinimumHeight(32)
+        self.sort_combo.currentIndexChanged.connect(self.refresh)
+        tabs.addWidget(self.sort_combo)
+        ll.addLayout(tabs)
+        self.tab_stack = QStackedWidget()
         self.stat_inner = QVBoxLayout()
         self.stat_inner.setContentsMargins(0, 0, 0, 0)
         self.stat_inner.setSpacing(0)
         sw = QWidget()
         sw.setLayout(self.stat_inner)
-        ll.addWidget(self._scroll(sw), 1)
+        self.tab_stack.addWidget(self._scroll(sw))
+        self.pos_inner = QVBoxLayout()
+        self.pos_inner.setContentsMargins(0, 0, 0, 0)
+        self.pos_inner.setSpacing(0)
+        pw = QWidget()
+        pw.setLayout(self.pos_inner)
+        self.tab_stack.addWidget(self._scroll(pw))
+        self.week_inner = QVBoxLayout()
+        self.week_inner.setContentsMargins(0, 0, 0, 0)
+        self.week_inner.setSpacing(0)
+        ww = QWidget()
+        ww.setLayout(self.week_inner)
+        self.tab_stack.addWidget(self._scroll(ww))
+        ll.addWidget(self.tab_stack, 1)
+        self._set_tab(0)
         body.addWidget(left_card, 3)
         right_card, rl = self._mk_card("Geçmiş paylaşımlar")
         self.hist_inner = QVBoxLayout()
@@ -5556,8 +5625,13 @@ class ShareHistoryDialog(QDialog):
         self.chips.addWidget(make_chip(f"{st['distinct']} oyuncu paylaşıldı", K_SOFT, "#1B2A22"))
         self.chips.addWidget(make_chip(f"{st['never']} oyuncu hiç paylaşılmadı",
                                        K_AMBER if st["never"] else K_GREEN_HI, K_AMBER_BG if st["never"] else K_GREEN_BG))
+        ins = share_insights(log, self.universe, date.today(), days) if log else None
+        if ins is not None:
+            self.chips.addWidget(make_chip(f"{ins['stale']} oyuncu 14+ gündür bekliyor" if ins["stale"] else "herkes son 14 günde paylaşıldı",
+                                           K_RED_HI if ins["stale"] else K_GREEN_HI,
+                                           K_RED_BG if ins["stale"] else K_GREEN_BG))
         self.chips.addStretch(1)
-        self._fill_insights(log, days)
+        self._fill_insights(ins)
         clear_layout(self.stat_inner)
         today = date.today()
         top = max((r[1] for r in st["rows"]), default=0) or 1
@@ -5588,39 +5662,42 @@ class ShareHistoryDialog(QDialog):
             self.hist_inner.addWidget(self._entry_widget(e))
         self.hist_inner.addStretch(1)
 
-    def _fill_insights(self, log: list, days):
-        clear_layout(self.insights_box)
-        if not log:
+    def _set_tab(self, index: int):
+        self.tab_stack.setCurrentIndex(index)
+        for i, b in enumerate(self.tab_btns):
+            b.setChecked(i == index)
+        self.sort_combo.setVisible(index == 0)
+
+    def _fill_insights(self, ins):
+        clear_layout(self.pos_inner)
+        clear_layout(self.week_inner)
+        if ins is None:
+            for box in (self.pos_inner, self.week_inner):
+                box.addWidget(QLabel("Henüz paylaşım kaydı yok."))
+                box.addStretch(1)
             return
-        ins = share_insights(log, self.universe, date.today(), days)
-
-        def line(label: str, chips: list):
-            row = QHBoxLayout()
-            row.setSpacing(8)
-            lab = QLabel(label)
-            lab.setObjectName("rowSub")
-            lab.setMinimumWidth(110)
-            row.addWidget(lab)
-            for text, fg, bg in chips:
-                row.addWidget(make_chip(text, fg, bg))
-            row.addStretch(1)
-            self.insights_box.addLayout(row)
-
-        pos_chips = [(f"{pos} · kişi başı {avg:.1f}", K_SOFT, "#1B2A22") for pos, _n, _t, avg in ins["by_pos"]]
-        if pos_chips:
-            line("Mevkiye göre", pos_chips)
-        wk = []
-        for start, cnt in ins["weekly"]:
+        pos_rows = [r for r in ins["by_pos"] if r[0] != "Hoca"]
+        top = max((r[3] for r in pos_rows), default=0) or 1
+        hint = QLabel("Her mevkide kişi başına düşen ortalama paylaşım — düşük olan mevki geride kalmış demektir.")
+        hint.setObjectName("rowSub")
+        hint.setWordWrap(True)
+        self.pos_inner.addWidget(hint)
+        for pos, n, total, avg in pos_rows:
+            self.pos_inner.addWidget(ShareBarRow(pos, f"{avg:.1f}", avg / top, f"{n} oyuncu · {total} paylaşım"))
+        self.pos_inner.addStretch(1)
+        wk = ins["weekly"]
+        wtop = max((c for _s, c in wk), default=0) or 1
+        gap = ins["avg_gap"]
+        hint2 = QLabel("Son 6 haftada haftalık paylaşım sayısı"
+                       + (f" · paylaşımlar arası ortalama {gap:.1f} gün." if gap is not None else "."))
+        hint2.setObjectName("rowSub")
+        hint2.setWordWrap(True)
+        self.week_inner.addWidget(hint2)
+        for start, cnt in reversed(wk):
             end = start + timedelta(days=6)
-            wk.append((f"{start.day}.{start.month:02d}–{end.day}.{end.month:02d}: {cnt}",
-                       K_GREEN_HI if cnt else K_AMBER, K_GREEN_BG if cnt else K_AMBER_BG))
-        line("Haftalık (son 6)", wk)
-        extra = []
-        if ins["avg_gap"] is not None:
-            extra.append((f"paylaşımlar arası ort. {ins['avg_gap']:.1f} gün", K_SOFT, "#1B2A22"))
-        extra.append((f"{ins['stale']} oyuncu 14+ gündür paylaşılmadı" if ins["stale"] else "herkes son 14 günde paylaşıldı",
-                      K_RED_HI if ins["stale"] else K_GREEN_HI, K_RED_BG if ins["stale"] else K_GREEN_BG))
-        line("Genel", extra)
+            label = f"{start.day} {TURKISH_MONTHS[start.month][:3]} – {end.day} {TURKISH_MONTHS[end.month][:3]}"
+            self.week_inner.addWidget(ShareBarRow(label, str(cnt), cnt / wtop, "", empty=(cnt == 0)))
+        self.week_inner.addStretch(1)
 
     def _entry_widget(self, e: dict) -> QWidget:
         box = QFrame()
