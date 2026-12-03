@@ -154,9 +154,9 @@ APP_TITLE = "Kocaelispor Medya Departmanı — Foto Ayıklama Sistemi"
 # --- Otomatik güncelleme ------------------------------------------------------------------
 # Bu sürüm numarasını her yeni özellik/düzeltmede bir artır (örn. "1.0.1").
 # GitHub Releases'teki en son "v<sürüm>" etiketiyle karşılaştırılır.
-APP_VERSION = "1.9.7"
+APP_VERSION = "1.9.8"
 # Yeni sürümde ne değişti (güncelleme penceresinde gösterilir; tek satır, Python metni):
-UPDATE_NOTES = "Paylaşım geçmişi yeniden düzenlendi: analizler sekmelere ayrıldı (Oyuncular · Mevkiye göre · Haftalık), taşan satırlar kalktı."
+UPDATE_NOTES = "Bölümlere (Sağlık, İdari, Teknik kadro, Diyetisyen, Oyuncu) \"Program güncellendi\" bildirimi eklendi: yeni program günü, değişen gün ya da maç saati olunca üstte şerit çıkar."
 # Bu kod, paketlenmiş uygulamanın (launcher.py) en az hangi "paket sürümü"nü gerektiriyor?
 # Yeni bir kütüphane/paketleme değişikliği gerekirse artır; eski paket güncellemeyi uygulamaz,
 # "yeniden kur" der (bash build_mac.sh).
@@ -11058,6 +11058,56 @@ def wellness_avg(rec: dict):
 # DEPARTMAN PENCERESİ TABANI
 # ==========================================================================================
 
+# ==========================================================================================
+# PROGRAM / MAÇ DEĞİŞİKLİĞİ BİLDİRİMİ (bölümler açılırken "program güncellendi" şeridi)
+# ==========================================================================================
+PROGRAM_SEEN_PATH = os.path.join(APP_DIR, "program_goruldu.json")
+
+
+def schedule_snapshot() -> dict:
+    """Haftalık program günleri + fikstür özeti: değişiklik karşılaştırması için."""
+    days: dict = {}
+    for pr in PROGRAMS:
+        for it in pr.get("items", []):
+            days.setdefault(it["date"], []).append(f"{it.get('time') or '—'} {it.get('title', '')}")
+    for k in days:
+        days[k].sort()
+    fixtures = {}
+    for f in MANUAL_FIXTURES:
+        fixtures[f"{f['home']} – {f['away']}"] = f"{f['date'].isoformat()} {f.get('time', '')}".strip()
+    return {"days": days, "fixtures": fixtures}
+
+
+def schedule_changes(old: dict, new: dict, today=None) -> list:
+    """İki özet arasındaki (bugünden sonrasını ilgilendiren) farkları kısa Türkçe cümleler olarak döndürür."""
+    today_iso = (today or date.today()).isoformat()
+
+    def dm(iso):
+        d = date.fromisoformat(iso)
+        return f"{d.day:02d}.{d.month:02d}"
+
+    out = []
+    od, nd = old.get("days", {}), new.get("days", {})
+    added = sorted(k for k in nd if k not in od and k >= today_iso)
+    changed = sorted(k for k in nd if k in od and od[k] != nd[k] and k >= today_iso)
+    removed = sorted(k for k in od if k not in nd and k >= today_iso)
+    if added:
+        out.append(f"Yeni program günleri: {dm(added[0])}" + (f" – {dm(added[-1])}" if len(added) > 1 else ""))
+    if changed:
+        out.append("Değişen günler: " + ", ".join(dm(k) for k in changed[:5]) + (" …" if len(changed) > 5 else ""))
+    if removed:
+        out.append("Kaldırılan günler: " + ", ".join(dm(k) for k in removed[:5]))
+    of, nf = old.get("fixtures", {}), new.get("fixtures", {})
+    for k, v in nf.items():
+        if v[:10] < today_iso:
+            continue
+        if k not in of:
+            out.append(f"Yeni maç: {k} ({dm(v[:10])} {v[11:]})".replace(" )", ")"))
+        elif of[k] != v:
+            out.append(f"Maç değişti: {k} → {dm(v[:10])} {v[11:]}".strip())
+    return out
+
+
 class ClubProgramView(QWidget):
     """Kulübün haftalık programı (yemek, salon, antrenman, kamp, maç) — salt okunur; bölümlerde ortak kullanılır."""
 
@@ -11236,6 +11286,7 @@ class DeptWindow(UiKit, QMainWindow):
         self.idle_timer.start()
 
         self.go_to(0)
+        self._check_schedule_changes()
 
     # --- alt sınıfların doldurduğu yerler ---------------------------------------------
     def init_state(self):
@@ -11260,6 +11311,8 @@ class DeptWindow(UiKit, QMainWindow):
         content = QVBoxLayout()
         content.setSpacing(20)
         content.addWidget(self._build_header())
+        self.schedule_banner = self._build_schedule_banner()
+        content.addWidget(self.schedule_banner)
         self.stack = QStackedWidget()
         for page in self.build_pages():
             self.stack.addWidget(page)
@@ -11375,6 +11428,71 @@ class DeptWindow(UiKit, QMainWindow):
             self.page_title.setText(self.META[index][0])
             self.page_sub.setText(self.META[index][1])
         self.on_page(index)
+
+    # --- program / maç değişikliği şeridi ------------------------------------------------
+    def _build_schedule_banner(self) -> QFrame:
+        bar = QFrame()
+        bar.setObjectName("scheduleBanner")
+        bar.setStyleSheet(f"QFrame#scheduleBanner {{ background: {K_AMBER_BG}; border: 1px solid #5A4720; border-radius: 12px; }}"
+                          f"QFrame#scheduleBanner QLabel {{ background: transparent; border: none; }}")
+        row = QHBoxLayout(bar)
+        row.setContentsMargins(16, 10, 12, 10)
+        row.setSpacing(12)
+        self.schedule_text = QLabel("")
+        self.schedule_text.setWordWrap(True)
+        self.schedule_text.setStyleSheet(f"color: {K_AMBER}; font-weight: 600;")
+        row.addWidget(self.schedule_text, 1)
+        show = QPushButton("Programı göster")
+        show.setObjectName("ghostBtn")
+        show.setFixedHeight(32)
+        show.setCursor(Qt.CursorShape.PointingHandCursor)
+        show.clicked.connect(self._schedule_show)
+        ok = QPushButton("Tamam")
+        ok.setObjectName("ghostBtn")
+        ok.setFixedHeight(32)
+        ok.setCursor(Qt.CursorShape.PointingHandCursor)
+        ok.clicked.connect(self._schedule_ack)
+        row.addWidget(show)
+        row.addWidget(ok)
+        bar.hide()
+        return bar
+
+    def _check_schedule_changes(self):
+        try:
+            self._schedule_snap = schedule_snapshot()
+            seen = read_json(PROGRAM_SEEN_PATH, {})
+            if not isinstance(seen, dict):
+                seen = {}
+            old = seen.get(self.KEY)
+            if old is None:                      # ilk açılış: sessizce kaydet
+                self._schedule_ack()
+                return
+            msgs = schedule_changes(old, self._schedule_snap)
+            if not msgs:
+                self._schedule_ack()             # yalnız geçmiş günler değişmiş olabilir; kaydı güncel tut
+                return
+            self.schedule_text.setText("Program güncellendi — " + " · ".join(msgs[:3]) + (" …" if len(msgs) > 3 else ""))
+            self.schedule_banner.show()
+        except Exception as e:  # noqa: BLE001 — bildirim hatası bölümü açmayı engellememeli
+            log_error(f"Program değişikliği kontrolü: {e!r}")
+
+    def _schedule_ack(self):
+        try:
+            seen = read_json(PROGRAM_SEEN_PATH, {})
+            if not isinstance(seen, dict):
+                seen = {}
+            seen[self.KEY] = getattr(self, "_schedule_snap", None) or schedule_snapshot()
+            write_json(PROGRAM_SEEN_PATH, seen)
+        except Exception as e:  # noqa: BLE001
+            log_error(f"Program görüldü kaydı: {e!r}")
+        self.schedule_banner.hide()
+
+    def _schedule_show(self):
+        for i, (_icon, label) in enumerate(self.NAV):
+            if label == "Program":
+                self.go_to(i)
+                break
+        self._schedule_ack()
 
     def _build_club_program_page(self):
         """Ortak 'Program' sayfası: (sayfa, yenileme işlevi)."""
