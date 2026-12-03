@@ -229,9 +229,11 @@ def _prog_break() -> dict:   # Ara verilen program (26-30 Aralık 2026) — baş
 DEFAULT_PROGRAMS = [_prog_week(), _prog_week13(), _prog_week14(), _prog_week14b(), _prog_week15(), _prog_week16(), _prog_break()]
 
 
+# Takımdan ayrılanlar: mevcut veri.json'dan da çıkarılır (adı tam eşleşenler)
+_REMOVED_PLAYERS = {"Aleksandar Jovanović"}
+
 DEFAULT_PLAYERS = [
     {"name": "Serhat Öztaşdelen", "dob": "2004-12-09", "no": 83, "pos": "Kaleci"},
-    {"name": "Aleksandar Jovanović", "dob": "1992-12-06", "no": 1, "pos": "Kaleci"},
     {"name": "Onurcan Piri", "dob": "1994-09-28", "no": 23, "pos": "Kaleci"},
     {"name": "Talha Polat", "dob": "2006-11-17", "no": None, "pos": "Kaleci"},
     {"name": "Tanguy Zoukrou", "dob": "2003-05-07", "no": 4, "pos": "Stoper"},
@@ -332,6 +334,10 @@ def load_raw() -> dict:
                     p["end"] = "2026-12-02"
                     p["items"] = [it for it in p.get("items", []) if not (isinstance(it, dict) and str(it.get("date", "")) > "2026-12-02")]
                     migrated = True
+            kept = [p for p in data["players"] if not (isinstance(p, dict) and p.get("name") in _REMOVED_PLAYERS)]
+            if len(kept) != len(data["players"]):
+                data["players"] = kept
+                migrated = True
             for key, home, away, d, tm, stadium in _FIXTURE_FIXES:
                 for f in data.get("fixtures", []):
                     if isinstance(f, dict) and (f.get("home"), f.get("away"), f.get("date")) == key:
