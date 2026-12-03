@@ -154,9 +154,9 @@ APP_TITLE = "Kocaelispor Medya Departmanı — Foto Ayıklama Sistemi"
 # --- Otomatik güncelleme ------------------------------------------------------------------
 # Bu sürüm numarasını her yeni özellik/düzeltmede bir artır (örn. "1.0.1").
 # GitHub Releases'teki en son "v<sürüm>" etiketiyle karşılaştırılır.
-APP_VERSION = "1.8.1"
+APP_VERSION = "1.8.2"
 # Yeni sürümde ne değişti (güncelleme penceresinde gösterilir; tek satır, Python metni):
-UPDATE_NOTES = "Departman seçim ekranına \"Güncellemeyi denetle\" düğmesi eklendi; giriş ekranına her dönüşte (30 dk aralıkla) otomatik denetim yapılır."
+UPDATE_NOTES = "Masaüstü widget'ları artık terminalsiz kurulur: Ayarlar → Hakkında → Masaüstü widget'larını kur / güncelle."
 # Bu kod, paketlenmiş uygulamanın (launcher.py) en az hangi "paket sürümü"nü gerektiriyor?
 # Yeni bir kütüphane/paketleme değişikliği gerekirse artır; eski paket güncellemeyi uygulamaz,
 # "yeniden kur" der (bash build_mac.sh).
@@ -1651,6 +1651,68 @@ def _fetch_repo_file(name: str, timeout: int, head_bytes=None) -> bytes:
         except Exception as e:  # noqa: BLE001
             last = e
     raise last
+
+
+WIDGET_ZIP_URL = f"https://github.com/{UPDATE_REPO}/releases/download/widget/MediaStaffKS-Widget-mac.zip"
+WIDGET_BASE_ID = "tr.kocaelispor.mediastaffks.widget"
+
+
+class WidgetInstallWorker(QThread):
+    """Hazır widget paketini GitHub'dan indirip kurar (terminal / Xcode gerekmez). build_widget.sh'in kurulum adımlarının aynısı."""
+    status = pyqtSignal(str)
+    done = pyqtSignal(bool, str)
+
+    def run(self):
+        try:
+            import zipfile
+            tmp = tempfile.mkdtemp(prefix="ks_widget_")
+            zpath = os.path.join(tmp, "widget.zip")
+            self.status.emit("Widget paketi indiriliyor…")
+            req = urllib.request.Request(WIDGET_ZIP_URL, headers={"User-Agent": "MediaStaffKS-Updater"})
+            with urllib.request.urlopen(req, timeout=120, context=_update_ssl_context()) as r, open(zpath, "wb") as fh:
+                shutil.copyfileobj(r, fh)
+            if os.path.getsize(zpath) < 100_000 or not zipfile.is_zipfile(zpath):
+                raise RuntimeError("İndirilen dosya geçerli bir paket değil")
+            self.status.emit("Kuruluyor…")
+            out = os.path.join(tmp, "out")
+            os.makedirs(out)
+            subprocess.run(["/usr/bin/ditto", "-x", "-k", zpath, out], check=True, timeout=120)
+            app = os.path.join(out, "MediaStaffKS-Widget.app")
+            if not os.path.isdir(app):
+                raise RuntimeError("Pakette MediaStaffKS-Widget.app bulunamadı")
+            target_dir = "/Applications" if os.access("/Applications", os.W_OK) else os.path.expanduser("~/Applications")
+            os.makedirs(target_dir, exist_ok=True)
+            installed = os.path.join(target_dir, "MediaStaffKS-Widget.app")
+            lsreg = ("/System/Library/Frameworks/CoreServices.framework/Frameworks/"
+                     "LaunchServices.framework/Support/lsregister")
+
+            def sh(*args, **kw):
+                return subprocess.run(list(args), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60, **kw)
+
+            if os.path.isdir(installed):
+                sh("/usr/bin/pluginkit", "-r", os.path.join(installed, "Contents/PlugIns/ShareWidget.appex"))
+                shutil.rmtree(installed, ignore_errors=True)
+            subprocess.run(["/usr/bin/ditto", app, installed], check=True, timeout=120)
+            sh("/usr/bin/xattr", "-cr", installed)
+            if os.path.exists(lsreg):
+                sh(lsreg, "-f", "-R", "-trusted", installed)
+            sh("/usr/bin/pluginkit", "-a", os.path.join(installed, "Contents/PlugIns/ShareWidget.appex"))
+            sh("/usr/bin/pluginkit", "-e", "use", "-i", WIDGET_BASE_ID + ".sharewidget")
+            sh("/usr/bin/killall", "chronod")
+            sh("/usr/bin/killall", "NotificationCenter")
+            marker_dir = os.path.join(str(ks_data.user_data_dir()), "widget")
+            os.makedirs(marker_dir, exist_ok=True)
+            open(os.path.join(marker_dir, "reload_ok"), "w").close()
+            time.sleep(2)
+            subprocess.Popen(["/usr/bin/open", installed, "--args", "--setup"],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            shutil.rmtree(tmp, ignore_errors=True)
+            self.done.emit(True, installed)
+        except urllib.error.HTTPError as e:
+            self.done.emit(False, "Widget paketi henüz yayınlanmamış (HTTP %s). Biraz sonra tekrar dene." % e.code
+                           if e.code == 404 else f"İndirme hatası (HTTP {e.code})")
+        except Exception as e:  # noqa: BLE001
+            self.done.emit(False, str(e))
 
 
 class UpdateCheckWorker(QThread):
@@ -7382,6 +7444,36 @@ class MainWindow(QMainWindow):
         except Exception:  # noqa: BLE001
             pass
 
+    def _widget_status_text(self) -> str:
+        installed = [d for d in ("/Applications", os.path.expanduser("~/Applications"))
+                     if os.path.isdir(os.path.join(d, "MediaStaffKS-Widget.app"))]
+        if installed:
+            return ("Masaüstü widget'ları: kurulu. Eklemek için masaüstüne sağ tık → Widget'ları Düzenle → MediaStaffKS. "
+                    "Widget'lar değiştiğinde buradan güncelle.")
+        return ("Masaüstü widget'ları: kurulu değil. Aşağıdaki düğme hazır paketi indirip kurar "
+                "(terminal gerekmez; internet lazım).")
+
+    def _install_widgets(self):
+        w = getattr(self, "_widget_worker", None)
+        if w is not None and w.isRunning():
+            return
+        self.widget_btn.setEnabled(False)
+        self.widget_status.setText("Başlıyor…")
+        w = WidgetInstallWorker(self)
+        self._widget_worker = w
+        w.status.connect(self.widget_status.setText)
+
+        def finished(ok: bool, detail: str):
+            self.widget_btn.setEnabled(True)
+            if ok:
+                self.widget_status.setText(
+                    "Masaüstü widget'ları kuruldu. Çıkan bilgi penceresinde Tamam'a bas, sonra masaüstüne sağ tık → "
+                    "Widget'ları Düzenle → MediaStaffKS → istediğin widget'ı sürükle. Listede görünmezse Mac'i yeniden başlat.")
+            else:
+                self.widget_status.setText(f"Widget kurulamadı: {detail}")
+        w.done.connect(finished)
+        w.start()
+
     def _ios_status_text(self) -> str:
         st = getattr(self, "_ios_state", None)
         if not st:
@@ -9116,6 +9208,17 @@ class MainWindow(QMainWindow):
         upd_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         upd_btn.clicked.connect(lambda: start_update_check(self, manual=True))
         b_layout.addWidget(upd_btn, alignment=Qt.AlignmentFlag.AlignLeft)
+        if sys.platform == "darwin":
+            self.widget_status = QLabel(self._widget_status_text())
+            self.widget_status.setObjectName("noteText")
+            self.widget_status.setWordWrap(True)
+            b_layout.addWidget(self.widget_status)
+            self.widget_btn = QPushButton("Masaüstü widget'larını kur / güncelle")
+            self.widget_btn.setObjectName("ghostBtn")
+            self.widget_btn.setFixedHeight(38)
+            self.widget_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            self.widget_btn.clicked.connect(self._install_widgets)
+            b_layout.addWidget(self.widget_btn, alignment=Qt.AlignmentFlag.AlignLeft)
         self.ios_status = QLabel(self._ios_status_text())
         self.ios_status.setObjectName("noteText")
         self.ios_status.setWordWrap(True)

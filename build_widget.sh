@@ -92,6 +92,12 @@ codesign --force --sign - --entitlements "$ENT" "$APPEX"
 codesign --force --sign - "$APP"
 rm -f "$ENT"
 
+# GitHub Actions: yalnızca derle + imzala (kurma adımları kullanıcının Mac'inde uygulama içinden yapılır)
+if [ "${BUILD_ONLY:-}" = "1" ]; then
+  say "Derleme tamam (BUILD_ONLY): $APP"
+  exit 0
+fi
+
 say "Kuruluyor"
 TARGET_DIR="/Applications"
 [ -w "$TARGET_DIR" ] || { TARGET_DIR="$HOME/Applications"; mkdir -p "$TARGET_DIR"; }

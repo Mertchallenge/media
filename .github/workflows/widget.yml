@@ -1,0 +1,48 @@
+name: Build macOS widget
+
+# Arkadaşların terminal/Xcode kullanmadan widget kurabilmesi için hazır widget paketini üretir.
+# Uygulama (Ayarlar → Hakkında → "Masaüstü widget'larını kur") bu paketi "widget" etiketli sürümden indirir.
+on:
+  push:
+    branches: [main]
+    paths: ["widget/**", "build_widget.sh", ".github/workflows/widget.yml"]
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+
+jobs:
+  build-widget:
+    runs-on: macos-14   # Apple Silicon (arm64)
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build .icns from club logo
+        run: |
+          mkdir icon.iconset
+          for size in 16 32 128 256 512; do
+            sips -z $size $size kocaelispor_logo.png --out "icon.iconset/icon_${size}x${size}.png"
+            double=$((size*2))
+            sips -z $double $double kocaelispor_logo.png --out "icon.iconset/icon_${size}x${size}@2x.png"
+          done
+          iconutil -c icns icon.iconset -o icon.icns
+
+      - name: Build widget app (compile + ad-hoc sign only)
+        run: BUILD_ONLY=1 bash build_widget.sh
+
+      - name: Zip
+        run: |
+          cd dist
+          rm -f MediaStaffKS-Widget-mac.zip
+          ditto -c -k --sequesterRsrc --keepParent MediaStaffKS-Widget.app MediaStaffKS-Widget-mac.zip
+          ls -la MediaStaffKS-Widget-mac.zip
+
+      - name: Publish to the "widget" release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! gh release view widget >/dev/null 2>&1; then
+            gh release create widget --title "MediaStaffKS Widget" --latest=false \
+              --notes "Masaüstü widget paketi. Uygulama içinden kurulur: Ayarlar → Hakkında → Masaüstü widget'larını kur."
+          fi
+          gh release upload widget dist/MediaStaffKS-Widget-mac.zip --clobber

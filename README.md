@@ -96,6 +96,10 @@ Masaüstüne eklenen gerçek widget'lar (WidgetKit): **Paylaşım takibi**, **Bu
 
     bash build_widget.sh      # Xcode Komut Satırı Araçları gerekir (xcode-select --install)
 
+**Terminalsiz kurulum (arkadaşlar için):** `widget/**` değişince GitHub Actions (`widget.yml`) widget paketini derleyip
+`widget` etiketli sürüme `MediaStaffKS-Widget-mac.zip` olarak yükler. Uygulamada **Ayarlar → Hakkında → Masaüstü widget'larını
+kur / güncelle** bu paketi indirip kurar (Xcode ve terminal gerekmez).
+
 Sonra masaüstüne sağ tık → *Widget'ları Düzenle* → **MediaStaffKS** → istediğin widget.
 Widget'lar kendi başlarına tazelenir (program satırı tam saatinde, diğerleri 15–60 dakikada bir);
 yeni veri için MediaStaffKS'ı açman yeterli.
