@@ -154,9 +154,9 @@ APP_TITLE = "Kocaelispor Medya Departmanı — Foto Ayıklama Sistemi"
 # --- Otomatik güncelleme ------------------------------------------------------------------
 # Bu sürüm numarasını her yeni özellik/düzeltmede bir artır (örn. "1.0.1").
 # GitHub Releases'teki en son "v<sürüm>" etiketiyle karşılaştırılır.
-APP_VERSION = "1.8.2"
+APP_VERSION = "1.9.0"
 # Yeni sürümde ne değişti (güncelleme penceresinde gösterilir; tek satır, Python metni):
-UPDATE_NOTES = "Masaüstü widget'ları artık terminalsiz kurulur: Ayarlar → Hakkında → Masaüstü widget'larını kur / güncelle."
+UPDATE_NOTES = "Kullanıcı girişi: herkes kendi hesabıyla (kullanıcı adı + şifre) girer; yönetici hesapları ve departman yetkilerini yönetir. İlk açılışta ortak hesap klasörünü seç."
 # Bu kod, paketlenmiş uygulamanın (launcher.py) en az hangi "paket sürümü"nü gerektiriyor?
 # Yeni bir kütüphane/paketleme değişikliği gerekirse artır; eski paket güncellemeyi uygulamaz,
 # "yeniden kur" der (bash build_mac.sh).
@@ -1479,6 +1479,7 @@ def daily_backup(keep_days: int = 14) -> int:
 
 def load_config() -> dict:
     cfg = {"anthropic_api_key": "", "ai_model": DEFAULT_AI_MODEL, "remember_dept": False, "last_dept": "", "theme": "gece",
+           "accounts_folder": "", "last_user": "",
            "share_extra": ["Selçuk İnan"]}   # oyuncu klasörü olmayan ama paylaşım takibinde olması gereken kişiler (ör. teknik direktör)
     data = read_json(CONFIG_PATH, {})
     if isinstance(data, dict):
@@ -1488,6 +1489,27 @@ def load_config() -> dict:
 
 def save_config(cfg: dict):
     write_json(CONFIG_PATH, cfg, private=True)
+
+
+# --- Oturum: giriş yapan kullanıcı (kimlik + yetki) -----------------------------------------
+SESSION: dict = {"user": None}
+
+
+def current_user() -> "dict | None":
+    return SESSION.get("user")
+
+
+def current_user_name() -> str:
+    u = current_user()
+    return (u.get("name") or u.get("username") or "") if u else ""
+
+
+def user_can(dept: str) -> bool:
+    """Giriş yapan kullanıcı bu departmanı açabilir mi? (hesap yoksa/oturum açılmadıysa engellenmez: eski davranış)"""
+    u = current_user()
+    if u is None or dept not in ks_data.DEPT_KEYS:
+        return True
+    return u.get("role") == "admin" or dept in (u.get("depts") or [])
 
 
 def get_api_key() -> str:
@@ -3103,20 +3125,25 @@ def load_share_log() -> list:
     if isinstance(data, list):
         for e in data:
             if isinstance(e, dict) and isinstance(e.get("players"), list) and isinstance(e.get("date"), str):
-                out.append({"date": e["date"], "players": [str(p) for p in e["players"]]})
+                by = e.get("by") if isinstance(e.get("by"), list) else ([e["by"]] if e.get("by") else [])
+                out.append({"date": e["date"], "players": [str(p) for p in e["players"]], "by": [str(b) for b in by]})
     out.sort(key=lambda e: e["date"], reverse=True)
     return out
 
 
-def add_share_entry(day, players: list):
+def add_share_entry(day, players: list, by: "str | None" = None):
+    """by: kaydı kimin işlediği (None → giriş yapan kullanıcı)."""
+    who = current_user_name() if by is None else by
     log = load_share_log()
     iso = day.isoformat()
     for e in log:                      # aynı gün tekrar kaydedilirse birleştir
         if e["date"] == iso:
             e["players"] = sorted(set(e["players"]) | set(players), key=turkish_lower)
+            if who and who not in e.get("by", []):
+                e["by"] = list(e.get("by", [])) + [who]
             break
     else:
-        log.append({"date": iso, "players": sorted(set(players), key=turkish_lower)})
+        log.append({"date": iso, "players": sorted(set(players), key=turkish_lower), "by": [who] if who else []})
     log.sort(key=lambda e: e["date"], reverse=True)
     write_json(SHARE_LOG_PATH, log[:200])
 
@@ -5545,6 +5572,8 @@ class ShareHistoryDialog(QDialog):
         t.setObjectName("dateMain")
         top.addWidget(t)
         top.addWidget(make_chip(f"{len(e['players'])} oyuncu", K_MUTED, "#1B2A22"))
+        if e.get("by"):
+            top.addWidget(make_chip("işleyen: " + ", ".join(e["by"]), K_BLUE, K_BLUE_BG))
         top.addStretch(1)
         ed = QPushButton("Düzenle")
         ed.setObjectName("linkBtn")
@@ -14491,9 +14520,427 @@ def hex_to_rgba(color: str, alpha: float) -> str:
     return f"rgba({r}, {g}, {b}, {alpha})"
 
 
+# ==========================================================================================
+# GİRİŞ / HESAPLAR (kimlik + yetki) — hesap listesi ortak klasördeki kullanicilar.json
+# ==========================================================================================
+
+class AccountSetupDialog(BaseDialog):
+    """Hesap klasörünü seçtirir. Klasörde hesap dosyası yoksa ilk yönetici hesabını oluşturtur."""
+
+    def __init__(self, folder: str = "", parent=None):
+        super().__init__("Hesap klasörü", parent, width=520, ok_text="Devam",
+                         hint=("Kullanıcı hesapları ortak bir klasörde (ör. Google Drive) tek bir dosyada tutulur. "
+                               "Yöneticinin paylaştığı klasörü seç. Henüz hiç hesap yoksa bu klasöre ilk yönetici "
+                               "hesabını sen oluşturursun."))
+        self.folder = folder or ""
+        self.has_file = False
+        row = QHBoxLayout()
+        self.path_label = ElidedLabel(self.folder or "Klasör seçilmedi")
+        self.path_label.setObjectName("pathLabel")
+        row.addWidget(self.path_label, 1)
+        pick = QPushButton("Klasör seç…")
+        pick.clicked.connect(self._pick)
+        row.addWidget(pick)
+        wrap = QWidget()
+        wrap.setLayout(row)
+        self.add_field("Ortak klasör", wrap)
+        self.admin_box = QWidget()
+        al = QVBoxLayout(self.admin_box)
+        al.setContentsMargins(0, 0, 0, 0)
+        al.setSpacing(10)
+        note = QLabel("Bu klasörde hesap dosyası yok — ilk yönetici hesabını oluştur:")
+        note.setObjectName("dlgHint")
+        note.setWordWrap(True)
+        al.addWidget(note)
+        self.name_edit = QLineEdit()
+        self.name_edit.setPlaceholderText("Ad Soyad")
+        self.user_edit = QLineEdit()
+        self.user_edit.setPlaceholderText("Kullanıcı adı (ör. mert)")
+        self.pw_edit = password_edit(f"Şifre (en az {ks_data.MIN_ACCOUNT_PASSWORD} karakter)")
+        self.pw2_edit = password_edit("Şifre tekrar")
+        for w in (self.name_edit, self.user_edit, self.pw_edit, self.pw2_edit):
+            al.addWidget(w)
+        self.form.addWidget(self.admin_box)
+        self._refresh()
+
+    def _pick(self):
+        d = QFileDialog.getExistingDirectory(self, "Ortak hesap klasörünü seç", self.folder or os.path.expanduser("~"))
+        if d:
+            self.folder = d
+            self._refresh()
+
+    def _refresh(self):
+        self.path_label.set_full_text(self.folder or "Klasör seçilmedi")
+        data, st = ks_data.read_accounts(self.folder) if self.folder else (None, "missing")
+        self.has_file = data is not None
+        self.unreadable = st == "unreadable"
+        need_admin = bool(self.folder) and not self.has_file and st == "missing"
+        self.admin_box.setVisible(need_admin)
+        self.ok_btn.setText("İlk yöneticiyi oluştur" if need_admin else "Devam")
+        if self.unreadable:
+            self.show_error("Bu klasördeki hesap dosyası okunamadı (bozuk olabilir).")
+        else:
+            self.show_error("")
+
+    def validate(self) -> bool:
+        if not self.folder or not os.path.isdir(self.folder):
+            self.show_error("Önce bir klasör seç.")
+            return False
+        if self.unreadable:
+            self.show_error("Bu klasördeki hesap dosyası okunamadı (bozuk olabilir).")
+            return False
+        if self.has_file:
+            return True
+        name, user = self.name_edit.text().strip(), self.user_edit.text().strip()
+        if not name or not user:
+            self.show_error("Ad soyad ve kullanıcı adı gerekli.")
+            return False
+        if not re.fullmatch(r"[\w.\-]+", user):
+            self.show_error("Kullanıcı adında boşluk ve özel işaret olmasın (harf, rakam, . _ - olabilir).")
+            return False
+        if len(self.pw_edit.text()) < ks_data.MIN_ACCOUNT_PASSWORD:
+            self.show_error(f"Şifre en az {ks_data.MIN_ACCOUNT_PASSWORD} karakter olmalı.")
+            return False
+        if self.pw_edit.text() != self.pw2_edit.text():
+            self.show_error("İki şifre aynı değil.")
+            return False
+        return True
+
+    def admin_data(self) -> "dict | None":
+        if self.has_file:
+            return None
+        return ks_data.make_user(self.user_edit.text().strip(), self.name_edit.text().strip(),
+                                 self.pw_edit.text(), role="admin", must_change=False)
+
+
+class LoginDialog(BaseDialog):
+    """Kullanıcı adı + şifre. authenticate(kullanıcı_adı, şifre) -> (kullanıcı | None, hata_metni)."""
+    CHANGE_FOLDER = 2
+
+    def __init__(self, authenticate, last_user: str = "", offline: bool = False, parent=None):
+        super().__init__("MediaStaffKS — Giriş", parent, width=420, ok_text="Giriş", hint=
+                         "Çevrimdışı: hesap listesi son kayıtlı kopyadan okunuyor." if offline else
+                         "Hesabınla giriş yap. Hesabın yoksa yöneticiden iste.")
+        self.cancel_btn.setText("Çık")
+        self._auth = authenticate
+        self.user = None
+        self._fails = 0
+        self.user_edit = QLineEdit(last_user)
+        self.user_edit.setPlaceholderText("Kullanıcı adı")
+        self.pw_edit = password_edit("Şifre")
+        self.add_field("Kullanıcı adı", self.user_edit)
+        self.add_field("Şifre", self.pw_edit)
+        change = QPushButton("Hesap klasörünü değiştir")
+        change.setObjectName("linkBtn")
+        change.setCursor(Qt.CursorShape.PointingHandCursor)
+        change.clicked.connect(lambda: self.done(self.CHANGE_FOLDER))
+        self.root.insertWidget(self.root.count() - 1, change, 0, Qt.AlignmentFlag.AlignLeft)
+        (self.pw_edit if last_user else self.user_edit).setFocus()
+
+    def validate(self) -> bool:
+        user, err = self._auth(self.user_edit.text(), self.pw_edit.text())
+        if user is not None:
+            self.user = user
+            return True
+        self._fails += 1
+        self.show_error(err or "Kullanıcı adı ya da şifre hatalı.")
+        self.pw_edit.clear()
+        if self._fails >= 3:      # art arda hatada kısa bekleme (kaba kuvveti yavaşlatır)
+            wait = min(30, 2 ** (self._fails - 2))
+            self.ok_btn.setEnabled(False)
+            QTimer.singleShot(wait * 1000, lambda: self.ok_btn.setEnabled(True))
+            self.show_error(f"{err or 'Kullanıcı adı ya da şifre hatalı.'} ({wait} sn bekle)")
+        return False
+
+
+class ForcePasswordDialog(BaseDialog):
+    """İlk girişte / sıfırlamadan sonra kullanıcıya kendi şifresini belirletir."""
+
+    def __init__(self, name: str, parent=None):
+        super().__init__("Yeni şifre belirle", parent, ok_text="Kaydet",
+                         hint=f"Merhaba {name}. Geçici şifreyle girdin; devam etmeden kendi şifreni belirle.")
+        self.cancel_btn.setText("Çık")
+        self.pw_edit = password_edit(f"En az {ks_data.MIN_ACCOUNT_PASSWORD} karakter")
+        self.pw2_edit = password_edit("Şifre tekrar")
+        self.add_field("Yeni şifre", self.pw_edit)
+        self.add_field("Tekrar", self.pw2_edit)
+
+    def validate(self) -> bool:
+        if len(self.pw_edit.text()) < ks_data.MIN_ACCOUNT_PASSWORD:
+            self.show_error(f"Şifre en az {ks_data.MIN_ACCOUNT_PASSWORD} karakter olmalı.")
+            return False
+        if self.pw_edit.text() != self.pw2_edit.text():
+            self.show_error("İki şifre aynı değil.")
+            return False
+        return True
+
+    def password(self) -> str:
+        return self.pw_edit.text()
+
+
+class UserEditDialog(BaseDialog):
+    """Yeni kullanıcı ekle / mevcut kullanıcıyı düzenle (yönetici)."""
+
+    def __init__(self, user: "dict | None", taken_keys: set, parent=None):
+        editing = user is not None
+        super().__init__("Kullanıcıyı düzenle" if editing else "Yeni kullanıcı", parent, width=480,
+                         ok_text="Kaydet" if editing else "Ekle")
+        self.editing, self.taken = editing, taken_keys
+        self.temp = ""
+        self.name_edit = QLineEdit(user["name"] if editing else "")
+        self.user_edit = QLineEdit(user["username"] if editing else "")
+        self.user_edit.setEnabled(not editing)
+        self.add_field("Ad Soyad", self.name_edit)
+        self.add_field("Kullanıcı adı", self.user_edit, "" if editing else "Giriş için kullanılır; sonradan değiştirilemez.")
+        self.role_combo = QComboBox()
+        self.role_combo.addItems(["Kullanıcı", "Yönetici"])
+        self.role_combo.setCurrentIndex(1 if editing and user.get("role") == "admin" else 0)
+        self.role_combo.currentIndexChanged.connect(self._role_changed)
+        self.add_field("Rol", self.role_combo, "Yönetici tüm departmanları açar ve kullanıcıları yönetir.")
+        box = QWidget()
+        bl = QVBoxLayout(box)
+        bl.setContentsMargins(0, 0, 0, 0)
+        bl.setSpacing(4)
+        self.dept_checks = {}
+        for k in ks_data.DEPT_KEYS:
+            cb = QCheckBox(DEPT_TITLES.get(k, k))
+            cb.setChecked(bool(editing and k in (user.get("depts") or [])))
+            self.dept_checks[k] = cb
+            bl.addWidget(cb)
+        self.add_field("Açabileceği departmanlar", box)
+        self.disabled_check = None
+        if editing:
+            self.disabled_check = QCheckBox("Hesap devre dışı (giriş yapamaz)")
+            self.disabled_check.setChecked(bool(user.get("disabled")))
+            self.form.addWidget(self.disabled_check)
+        else:
+            self.pw_edit = QLineEdit(ks_data.temp_password())
+            self.add_field("Geçici şifre", self.pw_edit,
+                           "Kullanıcıya ilet; ilk girişte kendi şifresini belirleyecek.")
+        self._role_changed()
+
+    def _role_changed(self):
+        admin = self.role_combo.currentIndex() == 1
+        for cb in self.dept_checks.values():
+            if admin:
+                cb.setChecked(True)
+            cb.setEnabled(not admin)
+
+    def validate(self) -> bool:
+        if not self.name_edit.text().strip():
+            self.show_error("Ad soyad gerekli.")
+            return False
+        if not self.editing:
+            user = self.user_edit.text().strip()
+            if not user or not re.fullmatch(r"[\w.\-]+", user):
+                self.show_error("Kullanıcı adı gerekli (harf, rakam, . _ - olabilir; boşluk olmasın).")
+                return False
+            if ks_data.username_key(user) in self.taken:
+                self.show_error("Bu kullanıcı adı zaten var.")
+                return False
+            if len(self.pw_edit.text()) < ks_data.MIN_ACCOUNT_PASSWORD:
+                self.show_error(f"Geçici şifre en az {ks_data.MIN_ACCOUNT_PASSWORD} karakter olmalı.")
+                return False
+        return True
+
+    def result_fields(self) -> dict:
+        admin = self.role_combo.currentIndex() == 1
+        return {"name": self.name_edit.text().strip(), "username": self.user_edit.text().strip(),
+                "role": "admin" if admin else "user",
+                "depts": list(ks_data.DEPT_KEYS) if admin else [k for k, cb in self.dept_checks.items() if cb.isChecked()],
+                "disabled": bool(self.disabled_check and self.disabled_check.isChecked()),
+                "password": "" if self.editing else self.pw_edit.text()}
+
+
+class UsersDialog(QDialog):
+    """Yönetici paneli: kullanıcı ekle / düzenle / şifre sıfırla / sil. Her işlem ortak dosyaya anında yazılır."""
+
+    def __init__(self, folder: str, me: dict, parent=None):
+        super().__init__(parent)
+        self.folder, self.me = folder, me
+        self.setWindowTitle("Kullanıcılar")
+        self.resize(860, 520)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(24, 20, 24, 18)
+        lay.setSpacing(12)
+        title = QLabel("Kullanıcılar")
+        title.setObjectName("pageTitle")
+        lay.addWidget(title)
+        info = QLabel(f"Hesap dosyası: {ks_data.accounts_file(folder)}\n"
+                      "Değişiklikler ortak klasöre yazılır; arkadaşlar bir sonraki girişlerinde görür. "
+                      "Klasörü arkadaşlarına yalnızca görüntüleme yetkisiyle paylaş.")
+        info.setObjectName("noteText")
+        info.setWordWrap(True)
+        lay.addWidget(info)
+        from PyQt6.QtWidgets import QTableWidget, QTableWidgetItem, QHeaderView, QAbstractItemView
+        self._Item = QTableWidgetItem
+        self.table = QTableWidget(0, 5)
+        self.table.setHorizontalHeaderLabels(["Ad Soyad", "Kullanıcı adı", "Rol", "Departmanlar", "Durum"])
+        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.table.verticalHeader().setVisible(False)
+        self.table.doubleClicked.connect(lambda *_: self._edit())
+        lay.addWidget(self.table, 1)
+        self.status = QLabel("")
+        self.status.setObjectName("dateSub")
+        self.status.setWordWrap(True)
+        lay.addWidget(self.status)
+        row = QHBoxLayout()
+        for text, fn in (("+ Yeni kullanıcı", self._add), ("Düzenle", self._edit),
+                         ("Şifre sıfırla", self._reset), ("Sil", self._delete)):
+            b = QPushButton(text)
+            b.setObjectName("outlineSmall")
+            b.clicked.connect(fn)
+            row.addWidget(b)
+        row.addStretch(1)
+        close = QPushButton("Kapat")
+        close.setObjectName("ghostBtn")
+        close.setFixedSize(120, 40)
+        close.clicked.connect(self.accept)
+        row.addWidget(close)
+        lay.addLayout(row)
+        self.data = {"users": []}
+        self._reload()
+
+    # -- dosya işlemleri
+    def _reload(self):
+        data, st = ks_data.read_accounts(self.folder)
+        if data is None:
+            self.status.setText("Hesap dosyası okunamadı; klasöre ulaşılamıyor olabilir.")
+            return
+        self.data = data
+        self._fill()
+
+    def _mutate(self, fn) -> bool:
+        """Güncel dosyayı okur, değişikliği uygular, geri yazar (başkasının az önceki değişikliği ezilmesin)."""
+        data, st = ks_data.read_accounts(self.folder)
+        if data is None:
+            QMessageBox.warning(self, "Kullanıcılar", "Hesap dosyası okunamadı; işlem yapılmadı.")
+            return False
+        try:
+            msg = fn(data)
+            if msg is False:
+                return False
+            ks_data.write_accounts(self.folder, data)
+        except OSError as e:
+            QMessageBox.warning(self, "Kullanıcılar", f"Hesap dosyası yazılamadı (klasörde düzenleme yetkin var mı?):\n{e}")
+            return False
+        self.data = data
+        self._fill()
+        return True
+
+    def _fill(self):
+        users = sorted(self.data["users"], key=lambda u: turkish_lower(u.get("name", "")))
+        self.table.setRowCount(len(users))
+        for r, u in enumerate(users):
+            depts = "Tümü" if u.get("role") == "admin" else ", ".join(DEPT_TITLES.get(d, d) for d in u.get("depts", [])) or "—"
+            state = "Devre dışı" if u.get("disabled") else ("İlk girişte şifre belirleyecek" if u.get("must_change") else "Aktif")
+            vals = [u.get("name", ""), u.get("username", ""), "Yönetici" if u.get("role") == "admin" else "Kullanıcı", depts, state]
+            for c, v in enumerate(vals):
+                it = self._Item(v)
+                it.setData(Qt.ItemDataRole.UserRole, u.get("username", ""))
+                self.table.setItem(r, c, it)
+        self.status.setText(f"{len(users)} hesap · {ks_data.admin_count(self.data)} yönetici")
+
+    def _selected(self) -> "str | None":
+        r = self.table.currentRow()
+        if r < 0 or self.table.item(r, 0) is None:
+            return None
+        return self.table.item(r, 0).data(Qt.ItemDataRole.UserRole)
+
+    def _same(self, username: str) -> bool:
+        return ks_data.username_key(username) == ks_data.username_key(self.me.get("username", ""))
+
+    # -- eylemler
+    def _add(self):
+        taken = {ks_data.username_key(u["username"]) for u in self.data["users"]}
+        dlg = UserEditDialog(None, taken, self)
+        dlg.setStyleSheet(self.styleSheet())
+        if not dlg.exec():
+            return
+        f = dlg.result_fields()
+
+        def add(data):
+            if ks_data.find_user(data, f["username"]):
+                QMessageBox.warning(self, "Kullanıcılar", "Bu kullanıcı adı az önce eklenmiş.")
+                return False
+            data["users"].append(ks_data.make_user(f["username"], f["name"], f["password"], f["role"], f["depts"], True))
+        if self._mutate(add):
+            QMessageBox.information(self, "Kullanıcı eklendi",
+                                    f"Kullanıcı adı: {f['username']}\nGeçici şifre: {f['password']}\n\n"
+                                    "Bunları kullanıcıya ilet; ilk girişte kendi şifresini belirleyecek.")
+
+    def _edit(self):
+        uname = self._selected()
+        if not uname:
+            return
+        user = ks_data.find_user(self.data, uname)
+        if user is None:
+            return
+        dlg = UserEditDialog(user, set(), self)
+        dlg.setStyleSheet(self.styleSheet())
+        if not dlg.exec():
+            return
+        f = dlg.result_fields()
+
+        def edit(data):
+            u = ks_data.find_user(data, uname)
+            if u is None:
+                return False
+            was_admin = u.get("role") == "admin" and not u.get("disabled")
+            will_admin = f["role"] == "admin" and not f["disabled"]
+            if was_admin and not will_admin and ks_data.admin_count(data) <= 1:
+                QMessageBox.warning(self, "Kullanıcılar", "Son yönetici devre dışı bırakılamaz ya da kullanıcıya çevrilemez.")
+                return False
+            if self._same(uname) and not will_admin:
+                QMessageBox.warning(self, "Kullanıcılar", "Kendi yönetici yetkini / hesabını buradan kapatamazsın.")
+                return False
+            u.update({"name": f["name"], "role": f["role"], "depts": f["depts"], "disabled": f["disabled"]})
+        self._mutate(edit)
+
+    def _reset(self):
+        uname = self._selected()
+        if not uname:
+            return
+        temp = ks_data.temp_password()
+
+        def reset(data):
+            u = ks_data.find_user(data, uname)
+            if u is None:
+                return False
+            ks_data.set_user_password(u, temp, must_change=True)
+        if self._mutate(reset):
+            QMessageBox.information(self, "Şifre sıfırlandı",
+                                    f"{uname} için geçici şifre:\n\n{temp}\n\nİlk girişte kendi şifresini belirleyecek.")
+
+    def _delete(self):
+        uname = self._selected()
+        if not uname:
+            return
+        if self._same(uname):
+            QMessageBox.warning(self, "Kullanıcılar", "Kendi hesabını silemezsin.")
+            return
+        if QMessageBox.question(self, "Kullanıcıyı sil", f"{uname} hesabı silinsin mi? Bu geri alınamaz.") != QMessageBox.StandardButton.Yes:
+            return
+
+        def rm(data):
+            u = ks_data.find_user(data, uname)
+            if u is None:
+                return False
+            if u.get("role") == "admin" and ks_data.admin_count(data) <= 1:
+                QMessageBox.warning(self, "Kullanıcılar", "Son yönetici silinemez.")
+                return False
+            data["users"] = [x for x in data["users"] if x is not u]
+        self._mutate(rm)
+
+
 class LauncherWindow(UiKit, QMainWindow):
     department_chosen = pyqtSignal(str)
     theme_requested = pyqtSignal(str)
+    logout_requested = pyqtSignal()
+    users_requested = pyqtSignal()
 
     def __init__(self):
         super().__init__()
@@ -14567,6 +15014,23 @@ class LauncherWindow(UiKit, QMainWindow):
         greet_row = QHBoxLayout()
         greet_row.addWidget(self.greet_label)
         greet_row.addStretch(1)
+        self.user_label = QLabel("")
+        self.user_label.setObjectName("dateSub")
+        self.user_label.setVisible(False)
+        greet_row.addWidget(self.user_label)
+        self.users_btn = QPushButton("Kullanıcılar")
+        self.users_btn.setObjectName("outlineSmall")
+        self.users_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.users_btn.setToolTip("Hesap ekle / düzenle / şifre sıfırla (yönetici)")
+        self.users_btn.clicked.connect(self.users_requested.emit)
+        self.users_btn.setVisible(False)
+        greet_row.addWidget(self.users_btn)
+        self.logout_btn = QPushButton("Çıkış yap")
+        self.logout_btn.setObjectName("outlineSmall")
+        self.logout_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.logout_btn.clicked.connect(self.logout_requested.emit)
+        self.logout_btn.setVisible(False)
+        greet_row.addWidget(self.logout_btn)
         self.update_btn = QPushButton(f"↻  Güncellemeyi denetle  ·  v{APP_VERSION}")
         self.update_btn.setObjectName("outlineSmall")
         self.update_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -14665,6 +15129,23 @@ class LauncherWindow(UiKit, QMainWindow):
             return "İyi günler"
         return "İyi akşamlar"
 
+    def set_user(self, user: "dict | None"):
+        """Giriş yapan kullanıcıyı gösterir; yetkisi olmayan departman kartlarını kapatır; yöneticiye 'Kullanıcılar' düğmesi."""
+        if user is None:
+            self.user_label.setVisible(False)
+            self.users_btn.setVisible(False)
+            self.logout_btn.setVisible(False)
+            return
+        admin = user.get("role") == "admin"
+        self.user_label.setText(f"{user.get('name') or user.get('username')} · {'Yönetici' if admin else 'Kullanıcı'}")
+        self.user_label.setVisible(True)
+        self.users_btn.setVisible(admin)
+        self.logout_btn.setVisible(True)
+        for key, tile in self._tiles.items():
+            ok = admin or key not in ks_data.DEPT_KEYS or key in (user.get("depts") or [])
+            tile.setEnabled(ok)
+            tile.setToolTip("" if ok else "Bu departman için yetkin yok — yöneticiyle görüş.")
+
     def set_last(self, key: str):
         """Son kullanılan departmanın kartına 'Son kullanılan' etiketi koyar."""
         for k, slot in self._last_slots.items():
@@ -14752,6 +15233,8 @@ class AppController(QObject):
         self.launcher = LauncherWindow()
         self.launcher.department_chosen.connect(self._on_chosen)
         self.launcher.theme_requested.connect(self._on_theme)
+        self.launcher.logout_requested.connect(self.logout)
+        self.launcher.users_requested.connect(self.manage_users)
         self.window = None
         self.shared = SharedStore()
         self.pins = PlayerPins()
@@ -14765,8 +15248,111 @@ class AppController(QObject):
         self._last_update_check = now
         start_update_check(self.launcher)
 
+    # ---------------------------------------------------------------- giriş / hesaplar
+    def _accounts(self):
+        """(veri, çevrimdışı_mı): önce ortak klasör, ulaşılamazsa son başarılı kopya."""
+        data, _st = ks_data.read_accounts(load_config().get("accounts_folder", ""))
+        if data is not None:
+            return data, False
+        return ks_data.read_accounts_cached(), True
+
+    def _setup_accounts(self) -> bool:
+        cfg = load_config()
+        dlg = AccountSetupDialog(cfg.get("accounts_folder", ""))
+        dlg.setStyleSheet(themed_stylesheet("medya"))
+        if not dlg.exec():
+            return False
+        admin = dlg.admin_data()
+        if admin is not None:
+            try:
+                ks_data.write_accounts(dlg.folder, {"users": [admin]})
+            except OSError as e:
+                QMessageBox.warning(None, "Hesap klasörü", f"Hesap dosyası yazılamadı:\n{e}")
+                return False
+        cfg["accounts_folder"] = dlg.folder
+        save_config(cfg)
+        return True
+
+    def _authenticate(self, username: str, password: str):
+        data, _off = self._accounts()
+        if data is None:
+            return None, "Hesap listesine ulaşılamıyor. Hesap klasörünü kontrol et."
+        user = ks_data.find_user(data, username)
+        if user is None or not ks_data.verify_user(user, password):
+            return None, "Kullanıcı adı ya da şifre hatalı."
+        if user.get("disabled"):
+            return None, "Bu hesap devre dışı. Yöneticiyle görüş."
+        return user, ""
+
+    def _run_login(self) -> bool:
+        """Giriş akışı: hesap klasörü yoksa kurulum, sonra kullanıcı adı + şifre. İptal edilirse False."""
+        while True:
+            data, offline = self._accounts()
+            if data is None:
+                if not self._setup_accounts():
+                    return False
+                continue
+            dlg = LoginDialog(self._authenticate, load_config().get("last_user", ""), offline)
+            dlg.setStyleSheet(themed_stylesheet("medya"))
+            rc = dlg.exec()
+            if rc == LoginDialog.CHANGE_FOLDER:
+                self._setup_accounts()
+                continue
+            if not rc or dlg.user is None:
+                return False
+            user = dlg.user
+            if user.get("must_change"):
+                fp = ForcePasswordDialog(user.get("name") or user.get("username"))
+                fp.setStyleSheet(themed_stylesheet("medya"))
+                if not fp.exec():
+                    continue
+                self._save_new_password(user["username"], fp.password())
+            SESSION["user"] = user
+            cfg = load_config()
+            cfg["last_user"] = user.get("username", "")
+            save_config(cfg)
+            self.launcher.set_user(user)
+            return True
+
+    def _save_new_password(self, username: str, password: str):
+        folder = load_config().get("accounts_folder", "")
+        data, _st = ks_data.read_accounts(folder)
+        try:
+            u = ks_data.find_user(data, username) if data else None
+            if u is None:
+                raise OSError("hesap dosyası okunamadı")
+            ks_data.set_user_password(u, password, must_change=False)
+            ks_data.write_accounts(folder, data)
+        except OSError as e:
+            QMessageBox.warning(None, "Şifre",
+                                f"Yeni şifre ortak dosyaya yazılamadı ({e}).\nKlasörde düzenleme yetkin yoksa yöneticiden "
+                                "şifreni sıfırlamasını iste; bu girişte devam edebilirsin.")
+
+    def logout(self):
+        self._close_window()
+        self.launcher.hide()
+        SESSION["user"] = None
+        self.launcher.set_user(None)
+        if self._run_login():
+            self.show_launcher()
+        else:
+            QApplication.instance().quit()
+
+    def manage_users(self):
+        me = current_user()
+        folder = load_config().get("accounts_folder", "")
+        if not me or me.get("role") != "admin" or not folder:
+            return
+        dlg = UsersDialog(folder, me, self.launcher)
+        dlg.setStyleSheet(themed_stylesheet("medya"))
+        dlg.exec()
+
     def start(self):
         daily_backup()
+        cfg = load_config()
+        if not self._run_login():
+            QApplication.instance().quit()
+            return
         cfg = load_config()
         key = cfg.get("last_dept", "")
         self.launcher.set_remember(bool(cfg.get("remember_dept")))
@@ -14816,6 +15402,10 @@ class AppController(QObject):
         old.deleteLater()
 
     def _on_chosen(self, key: str):
+        if not user_can(key):
+            QMessageBox.information(self.launcher, "Yetki yok",
+                                    f"{DEPT_TITLES.get(key, key)} departmanı için yetkin yok. Yöneticiyle görüş.")
+            return
         cfg = load_config()
         cfg["remember_dept"] = self.launcher.remember_toggle.isChecked()
         cfg["last_dept"] = key
@@ -14847,6 +15437,8 @@ class AppController(QObject):
         return store if dlg.exec() else None
 
     def open_department(self, key: str) -> bool:
+        if not user_can(key):
+            return False
         window = None
         try:
             if key == "medya":
