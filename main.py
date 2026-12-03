@@ -154,9 +154,9 @@ APP_TITLE = "Kocaelispor Medya Departmanı — Foto Ayıklama Sistemi"
 # --- Otomatik güncelleme ------------------------------------------------------------------
 # Bu sürüm numarasını her yeni özellik/düzeltmede bir artır (örn. "1.0.1").
 # GitHub Releases'teki en son "v<sürüm>" etiketiyle karşılaştırılır.
-APP_VERSION = "1.7.12"
+APP_VERSION = "1.7.13"
 # Yeni sürümde ne değişti (güncelleme penceresinde gösterilir; tek satır, Python metni):
-UPDATE_NOTES = "Program güncellendi: 14. hafta (3–8 Aralık) yenilendi; 15- Gençlerbirliği, 16- Trabzonspor ve 26–30 Aralık programları eklendi. 13 Aralık / 21 Aralık maç fikstürleri programa göre düzeltildi."
+UPDATE_NOTES = "Paylaşım takibi: aynı oyuncunun iki yazımla (ör. Baku / Makana Baku) çift satır olması düzeltildi."
 # Bu kod, paketlenmiş uygulamanın (launcher.py) en az hangi "paket sürümü"nü gerektiriyor?
 # Yeni bir kütüphane/paketleme değişikliği gerekirse artır; eski paket güncellemeyi uygulamaz,
 # "yeniden kur" der (bash build_mac.sh).
@@ -3076,17 +3076,64 @@ def remove_share_entry(iso_date: str):
     write_json(SHARE_LOG_PATH, [e for e in load_share_log() if e["date"] != iso_date])
 
 
+def _share_fold(name: str) -> str:
+    """Karşılaştırma anahtarı: Unicode düzeltmeli, harf/aksan/büyük-küçük harf farkı yok sayılmış ad."""
+    return strip_accents_upper(fix_person_name(name or "")).strip()
+
+
+def share_canonical_map(universe: list, names) -> dict:
+    """Günlükteki adları takipteki kişi adlarına eşler: {günlükteki ad: kişi adı}.
+    Aynı kişinin farklı yazımları ("Baku" / "Makana Baku" / "BAKU", bozuk Unicode) tek satırda toplansın diye:
+    1) aksan/harf farkı yok sayılarak birebir eşleşme, 2) adın sözcükleri takipteki TEK bir kişinin adında
+    geçiyorsa o kişi. Birden fazla kişiyle eşleşiyorsa (belirsiz) olduğu gibi bırakılır."""
+    by_fold = {}
+    for u in universe:
+        by_fold.setdefault(_share_fold(u), u)
+    tokens = {u: set(_share_fold(u).split()) for u in universe}
+    out = {}
+    for n in set(names):
+        if n in universe:
+            out[n] = n
+            continue
+        f = _share_fold(n)
+        if f in by_fold:
+            out[n] = by_fold[f]
+            continue
+        t = set(f.split())
+        hits = [u for u in universe if t and t <= tokens[u]]
+        out[n] = hits[0] if len(hits) == 1 else n
+    return out
+
+
+def share_dedupe_names(names: list) -> list:
+    """Aynı kişinin kısa yazımını ("Baku") tam adı ("Makana Baku") varken listeden çıkarır; sırayı korur."""
+    keep = []
+    folds = {n: _share_fold(n) for n in names}
+    tokens = {n: set(folds[n].split()) for n in names}
+    seen = set()
+    for n in names:
+        if folds[n] in seen:
+            continue
+        seen.add(folds[n])
+        supers = [m for m in names if m != n and folds[m] != folds[n] and tokens[n] and tokens[n] < tokens[m]]
+        if len(supers) == 1:
+            continue
+        keep.append(n)
+    return keep
+
+
 def share_stats(log: list, universe: list, today, days=None) -> dict:
     """Oyuncu başına paylaşım sayısı. days verilirse yalnız son N günün kayıtları sayılır.
     Dönüş: rows [(ad, sayı, son_tarih|None)] (çok→az, sıfırlar en sonda), entries, distinct, never."""
     entries = []
+    cmap = share_canonical_map(universe, [p for e in log for p in e["players"]])
     for e in log:
         try:
             d = date.fromisoformat(e["date"])
         except ValueError:
             continue
         if days is None or (today - d).days <= days:
-            entries.append((d, e["players"]))
+            entries.append((d, list(dict.fromkeys(cmap.get(p, p) for p in e["players"]))))   # aynı kişi iki yazımla geçtiyse 1 sayılır
     counts: dict = {}
     last: dict = {}
     for d, players in entries:
@@ -3105,13 +3152,14 @@ def share_stats(log: list, universe: list, today, days=None) -> dict:
 def share_overview(log: list, universe: list, today, limit: int = 5) -> dict:
     """Son paylaşılan set + en uzun süredir paylaşılmayan oyuncular ([(ad, gün|None)], None = hiç)."""
     last_seen: dict = {}
+    cmap = share_canonical_map(universe, [p for e in log for p in e["players"]])
     for e in log:                      # log yeni→eski; ilk görülen en yeni tarihtir
         try:
             d = date.fromisoformat(e["date"])
         except ValueError:
             continue
         for p in e["players"]:
-            last_seen.setdefault(p, d)
+            last_seen.setdefault(cmap.get(p, p), d)
     waiting = []
     for n in universe:
         d = last_seen.get(n)
@@ -6818,8 +6866,8 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------
     def _share_universe(self) -> list:
         """Paylaşım takibindeki kişiler: referans klasöründeki oyuncular + Ayarlar'daki ek kişiler (ör. Selçuk İnan)."""
-        names = sorted(load_reference_counts(self.ref_folder).keys(), key=turkish_lower)
-        names = names or [p["name"] for p in ROSTER]
+        names = sorted({fix_person_name(n) for n in load_reference_counts(self.ref_folder).keys()}, key=turkish_lower)
+        names = share_dedupe_names(names or [p["name"] for p in ROSTER])
         have = {turkish_lower(n) for n in names}
         extra = load_config().get("share_extra") or []
         for n in extra if isinstance(extra, list) else []:
