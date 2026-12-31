@@ -226,7 +226,23 @@ def _prog_break() -> dict:   # Ara verilen program (26-30 Aralık 2026) — baş
     })
 
 
-DEFAULT_PROGRAMS = [_prog_week(), _prog_week13(), _prog_week14(), _prog_week14b(), _prog_week15(), _prog_week16(), _prog_break()]
+def _prog_midseason() -> dict:   # Devre arası (1-4 Ocak 2027) — İstanbulspor hazırlık maçı 3 Ocak
+    return _prog_build("2027-01-01", "Devre arası", "2027-01-01", "2027-01-04", {
+        "2027-01-01": [("15:00", "Toplanma (tesiste hazır)", "meeting"), ("15:45", "Fitness / Gym", "gym"),
+                       ("16:00", "Antrenman", "training"), ("18:00", "Akşam yemeği", "meal")],
+        "2027-01-02": [("09:30", "Kahvaltı (zorunlu)", "meal"), ("10:45", "Fitness / Gym", "gym"),
+                       ("11:00", "Antrenman", "training"), ("13:00", "Öğle yemeği (zorunlu)", "meal"),
+                       ("16:15", "Fitness / Gym", "gym"), ("16:30", "Antrenman", "training"),
+                       ("18:00", "Akşam yemeği", "meal")],
+        "2027-01-03": [("12:00", "Hareket Riva", "camp"), ("13:00", "Ara öğün (Riva)", "meal"),
+                       ("15:00", "İstanbulspor - Kocaelispor (hazırlık maçı)", "match"), ("17:00", "Akşam yemeği", "meal")],
+        "2027-01-04": [("13:30", "Toplanma - ara öğün (stadyumda hazır)", "meeting"), ("14:00", "Müze açılışı", "camp"),
+                       ("15:00", "Antrenman", "training")],
+    })
+
+
+DEFAULT_PROGRAMS = [_prog_week(), _prog_week13(), _prog_week14(), _prog_week14b(), _prog_week15(), _prog_week16(), _prog_break(),
+                    _prog_midseason()]
 
 
 # Takımdan ayrılanlar: mevcut veri.json'dan da çıkarılır (adı tam eşleşenler)
